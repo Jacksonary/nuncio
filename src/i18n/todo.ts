@@ -107,6 +107,9 @@ export const todo: {
     "todo.list.defaultShort": "默认",
     "todo.list.readOnly": "只读列表",
 
+    "todo.readOnly.blocked": "此列表为只读，无法修改任务",
+    "todo.readOnly.drop": "无法将任务移动到只读列表",
+
     "todo.newList.title": "新建列表",
     "todo.newList.name": "名称",
     "todo.newList.namePlaceholder": "列表名称",
@@ -370,6 +373,9 @@ export const todo: {
     "todo.list.delete": "Delete list",
     "todo.list.defaultShort": "Default",
     "todo.list.readOnly": "Read-only list",
+
+    "todo.readOnly.blocked": "This list is read-only; tasks cannot be changed",
+    "todo.readOnly.drop": "Tasks cannot be moved into a read-only list",
 
     "todo.newList.title": "New list",
     "todo.newList.name": "Name",

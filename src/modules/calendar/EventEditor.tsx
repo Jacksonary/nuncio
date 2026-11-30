@@ -34,6 +34,7 @@ import {
   TextArea,
   TimePicker,
   TokenInput,
+  Tooltip,
   toast,
   confirm,
 } from "@/components";
@@ -152,7 +153,10 @@ function initialForm(
   settings: CalendarSettings,
 ): FormState {
   const writable = calendars.filter((calendar) => !calendar.isReadOnly);
-  const fallbackCalendarId = seed?.calendarId ?? writable[0]?.id ?? calendars[0]?.id ?? "";
+  const seedId = seed?.calendarId ?? null;
+  const seedCalendarId =
+    seedId && writable.some((calendar) => calendar.id === seedId) ? seedId : null;
+  const fallbackCalendarId = seedCalendarId ?? writable[0]?.id ?? calendars[0]?.id ?? "";
   if (event) {
     const zone = eventTimeZone(event);
     const startDate = eventStartDate(event);
@@ -500,7 +504,9 @@ function EventForm({
     }
 
     setErrors(nextErrors);
-    if (nextErrors.title || nextErrors.time || !form.calendarId) return null;
+    if (nextErrors.title || nextErrors.time || !form.calendarId || readOnlyCalendar) {
+      return null;
+    }
 
     const recurrence = ruleFromRepeat(form.repeat, startInstant);
     const reminders = normalizeReminders(form.reminders);
@@ -588,7 +594,7 @@ function EventForm({
       }
       return;
     }
-    if (pendingDelete && event) {
+    if (pendingDelete && event && !readOnlyCalendar) {
       setBusy(true);
       try {
         await deleteEventSeries(event, scope, instanceStart, event.attendees.length > 0);
@@ -606,7 +612,7 @@ function EventForm({
   };
 
   const requestDelete = async () => {
-    if (!event) return;
+    if (!event || readOnlyCalendar) return;
     if (isRecurringEvent(event)) {
       setPendingDelete(true);
       return;
@@ -651,14 +657,20 @@ function EventForm({
         bodyClassName={styles.body}
         footerLeading={
           event ? (
-            <DangerButton
-              size="small"
-              icon={<Delete20Regular />}
-              disabled={busy || readOnlyCalendar}
-              onClick={() => void requestDelete()}
+            <Tooltip
+              content={t("calendar.event.readOnlyDelete")}
+              disabled={!readOnlyCalendar || busy}
+              placement="top"
             >
-              {t("calendar.editor.deleteEvent")}
-            </DangerButton>
+              <DangerButton
+                size="small"
+                icon={<Delete20Regular />}
+                disabled={busy || readOnlyCalendar}
+                onClick={() => void requestDelete()}
+              >
+                {t("calendar.editor.deleteEvent")}
+              </DangerButton>
+            </Tooltip>
           ) : null
         }
         footer={

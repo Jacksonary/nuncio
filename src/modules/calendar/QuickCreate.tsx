@@ -37,15 +37,26 @@ export function QuickCreate({
   const t = useT();
   const locale = useLanguage();
   const writable = useMemo(() => calendars.filter((calendar) => !calendar.isReadOnly), [calendars]);
+  const writableIds = useMemo(
+    () => new Set(writable.map((calendar) => calendar.id)),
+    [writable],
+  );
+  // A seed may still point at a calendar that became read-only; never let it
+  // win over an actually writable target.
   const [title, setTitle] = useState("");
   const [calendarId, setCalendarId] = useState<string | null>(
-    seed.calendarId ?? writable[0]?.id ?? null,
+    seed.calendarId && writableIds.has(seed.calendarId)
+      ? seed.calendarId
+      : (writable[0]?.id ?? null),
   );
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!calendarId && writable[0]?.id) setCalendarId(writable[0].id);
-  }, [calendarId, writable]);
+    if (calendarId && writableIds.has(calendarId)) return;
+    setCalendarId(writable[0]?.id ?? null);
+  }, [calendarId, writable, writableIds]);
+
+  const calendarWritable = calendarId !== null && writableIds.has(calendarId);
 
   const timeText = useMemo(() => {
     const formatter = new Intl.DateTimeFormat(locale, {
@@ -66,7 +77,7 @@ export function QuickCreate({
 
   const create = async () => {
     const trimmed = title.trim();
-    if (!trimmed || !calendarId || busy) return;
+    if (!trimmed || !calendarId || !calendarWritable || busy) return;
     setBusy(true);
     try {
       const range = rangeToInputModel(seed.start, seed.end, seed.allDay);
@@ -169,7 +180,7 @@ export function QuickCreate({
           appearance="primary"
           size="small"
           loading={busy}
-          disabled={!title.trim() || !calendarId}
+          disabled={!title.trim() || !calendarWritable}
           onClick={() => void create()}
         >
           {t("calendar.quick.create")}

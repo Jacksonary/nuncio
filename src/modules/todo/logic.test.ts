@@ -10,6 +10,8 @@ import {
   filterBySmart,
   groupPlanned,
   isBuiltinList,
+  isReadOnlyListId,
+  isReadOnlyTask,
   listFeatureSupport,
   moveStep,
   nextWeekIso,
@@ -381,6 +383,32 @@ describe("smart list defaults", () => {
     expect(defaultList([readOnlyDefault, other, local])?.id).toBe("local-list");
     expect(defaultList([readOnlyDefault])).toBeNull();
     expect(defaultList([])).toBeNull();
+  });
+});
+
+describe("read-only guards", () => {
+  const lists = [
+    makeList({ id: "writable" }),
+    makeList({ id: "read-only", isReadOnly: true }),
+  ];
+
+  it("flags only lists cached as read-only", () => {
+    expect(isReadOnlyListId(lists, "read-only")).toBe(true);
+    expect(isReadOnlyListId(lists, "writable")).toBe(false);
+    expect(isReadOnlyListId(lists, null)).toBe(false);
+    expect(isReadOnlyListId(lists, undefined)).toBe(false);
+  });
+
+  it("treats an uncached list as writable", () => {
+    expect(isReadOnlyListId(lists, "not-loaded-yet")).toBe(false);
+    expect(isReadOnlyListId([], "read-only")).toBe(false);
+  });
+
+  it("locks a task through the list it belongs to", () => {
+    expect(isReadOnlyTask(makeTask({ listId: "read-only" }), lists)).toBe(true);
+    expect(isReadOnlyTask(makeTask({ listId: "writable" }), lists)).toBe(false);
+    expect(isReadOnlyTask(makeTask({ listId: "unknown" }), lists)).toBe(false);
+    expect(isReadOnlyTask(null, lists)).toBe(false);
   });
 });
 

@@ -891,10 +891,11 @@ export function TaskDetail({ taskId, seedTask, lists, accounts, today, onDeleted
         <section className={styles.section} aria-label={t("todo.detail.actions")}>
           <ActionRow
             icon={<WeatherSunny20Regular />}
+            // My Day is a local-only view field, so it stays available even on
+            // a read-only list (the backend also allows it).
             label={myDay ? t("todo.detail.removeFromMyDay") : t("todo.detail.addToMyDay")}
             value={myDay ? t("todo.detail.myDayOn") : undefined}
             accent={myDay}
-            disabled={readOnly}
             onClick={() => void setTaskMyDay(task, myDay ? null : today)}
           />
 

@@ -646,6 +646,28 @@ export function isBuiltinList(list: Pick<TaskList, "wellKnownListName">): boolea
   return (list.wellKnownListName ?? "none") !== "none";
 }
 
+/**
+ * Read-only guard for the list a change targets. A list id we have not cached
+ * yet counts as writable: the backend stays the authority, and guessing
+ * "read-only" would silently swallow legitimate edits on first paint.
+ */
+export function isReadOnlyListId(
+  lists: ReadonlyArray<Pick<TaskList, "id" | "isReadOnly">>,
+  listId: string | null | undefined,
+): boolean {
+  if (!listId) return false;
+  return lists.find((list) => list.id === listId)?.isReadOnly ?? false;
+}
+
+/** A task is locked when the list it belongs to is read-only. */
+export function isReadOnlyTask(
+  task: Pick<Task, "listId"> | null | undefined,
+  lists: ReadonlyArray<Pick<TaskList, "id" | "isReadOnly">>,
+): boolean {
+  if (!task) return false;
+  return isReadOnlyListId(lists, task.listId);
+}
+
 /** The list new tasks go to when the view is a smart list. */
 export function defaultList(lists: TaskList[]): TaskList | null {
   const writable = lists.filter((list) => !list.isReadOnly);

@@ -445,9 +445,13 @@ export function TodoMain() {
   const taskMenu = (task: Task): MenuEntry[] => {
     const myDay = isMyDayToday(task, today);
     const important = task.importance === "high";
+    // Defense in depth: TaskRow disables the whole menu for read-only lists,
+    // but every entry is also marked disabled so no future caller can bypass it.
+    const locked = listsById.get(task.listId)?.isReadOnly ?? false;
     return [
       {
         id: "my-day",
+        // My Day is a local-only view field: available even on read-only lists.
         label: myDay ? t("todo.menu.myDayRemove") : t("todo.menu.myDayAdd"),
         icon: <WeatherSunny20Regular />,
         onSelect: () => toggleMyDay(task),
@@ -456,6 +460,7 @@ export function TodoMain() {
         id: "importance",
         label: important ? t("todo.menu.notImportant") : t("todo.menu.important"),
         icon: <Star20Regular />,
+        disabled: locked,
         onSelect: () => toggleImportance(task),
       },
       { type: "separator" },
@@ -463,24 +468,28 @@ export function TodoMain() {
         id: "due-today",
         label: t("todo.menu.dueToday"),
         icon: <CalendarLtr20Regular />,
+        disabled: locked,
         onSelect: () => setDue(task, today),
       },
       {
         id: "due-tomorrow",
         label: t("todo.menu.dueTomorrow"),
         icon: <CalendarLtr20Regular />,
+        disabled: locked,
         onSelect: () => setDue(task, addDaysIso(today, 1)),
       },
       {
         id: "due-next-week",
         label: t("todo.menu.dueNextWeek"),
         icon: <CalendarLtr20Regular />,
+        disabled: locked,
         onSelect: () => setDue(task, nextWeekIso(today)),
       },
       {
         id: "due-pick",
         label: t("todo.menu.duePick"),
         icon: <Edit20Regular />,
+        disabled: locked,
         onSelect: () => setDueDialogTask(task),
       },
       ...(task.dueDate
@@ -489,6 +498,7 @@ export function TodoMain() {
               id: "due-clear",
               label: t("todo.menu.dueClear"),
               icon: <Delete20Regular />,
+              disabled: locked,
               onSelect: () => setDue(task, null),
             } satisfies MenuEntry,
           ]
@@ -498,6 +508,7 @@ export function TodoMain() {
         id: "move",
         label: t("todo.menu.moveTo"),
         icon: <ArrowMove20Regular />,
+        disabled: locked,
         submenu: moveSubmenu(task),
       },
       { type: "separator" },
@@ -506,7 +517,7 @@ export function TodoMain() {
         label: t("todo.menu.delete"),
         icon: <Delete20Regular />,
         danger: true,
-        disabled: listsById.get(task.listId)?.isReadOnly ?? false,
+        disabled: locked,
         onSelect: () => removeTask(task),
       },
     ];

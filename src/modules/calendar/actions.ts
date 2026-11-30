@@ -6,6 +6,7 @@
 import type {
   CalendarEvent,
   EventInput,
+  EventInstance,
   RecurrenceEditScope,
 } from "@/ipc/types";
 import { events } from "@/ipc/api";
@@ -19,6 +20,33 @@ export function invalidateCalendarData(): void {
 
 export function isRecurringEvent(event: CalendarEvent): boolean {
   return event.recurrence !== null || event.seriesId !== null;
+}
+
+/**
+ * Calendar that owns a selected event, looked up synchronously from the query
+ * cache. The Delete shortcut uses it to no-op on read-only calendars before
+ * triggering the asynchronous delete flow in Main.
+ */
+export function cachedEventCalendarId(
+  eventId: string,
+  instanceStart: string | null,
+): string | null {
+  const detail = queryClient.getQueryData<CalendarEvent>(
+    queryKeys.event(eventId, instanceStart),
+  );
+  if (detail) return detail.calendarId;
+  const lists = queryClient.getQueriesData<EventInstance[]>({
+    queryKey: queryKeyPrefixes.events,
+  });
+  for (const [, list] of lists) {
+    const found = list?.find(
+      (instance) =>
+        instance.eventId === eventId &&
+        (instanceStart === null || instance.start === instanceStart),
+    );
+    if (found) return found.calendarId;
+  }
+  return null;
 }
 
 /** Master event id and the occurrence to target for "this" / "following". */

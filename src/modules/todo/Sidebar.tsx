@@ -25,6 +25,7 @@ import {
   IconButton,
   Menu,
   confirm,
+  toast,
 } from "@/components";
 import { accounts as accountsApi, tasks as tasksApi } from "@/ipc/api";
 import { queryKeys } from "@/lib/queryKeys";
@@ -278,7 +279,9 @@ export function TodoSidebar() {
                           dropListId === list.id && styles.dropTarget,
                         )}
                         aria-current={active ? "page" : undefined}
+                        aria-disabled={list.isReadOnly || undefined}
                         aria-label={list.name}
+                        title={list.isReadOnly ? t("todo.readOnly.drop") : undefined}
                         onClick={() => selectList(list.id)}
                         onKeyDown={(event) => {
                           if (event.target !== event.currentTarget) return;
@@ -289,6 +292,13 @@ export function TodoSidebar() {
                         }}
                         onDragOver={(event) => {
                           if (!hasTaskDrag(event.dataTransfer)) return;
+                          if (list.isReadOnly) {
+                            // No preventDefault: the browser shows "not allowed"
+                            // and no drop highlight or drop event is produced.
+                            event.dataTransfer.dropEffect = "none";
+                            setDropListId((current) => (current === list.id ? null : current));
+                            return;
+                          }
                           event.preventDefault();
                           event.dataTransfer.dropEffect = "move";
                           setDropListId(list.id);
@@ -303,6 +313,10 @@ export function TodoSidebar() {
                           event.preventDefault();
                           const taskId = readDraggedTaskId(event.dataTransfer);
                           setDropListId(null);
+                          if (list.isReadOnly) {
+                            toast.info(t("todo.readOnly.drop"));
+                            return;
+                          }
                           if (taskId) {
                             void moveTaskToList(taskId, list.id, list.name);
                           }

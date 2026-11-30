@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import {
@@ -52,6 +52,7 @@ import {
   isRecurringEvent,
   updateEventSeries,
 } from "./actions";
+import { canDeleteEvent, canDragEvent, canEditEvent } from "./permissions";
 import { TimeGridView } from "./views/TimeGridView";import { MonthView } from "./views/MonthView";
 import { YearView } from "./views/YearView";
 import { AgendaView } from "./views/AgendaView";
@@ -295,9 +296,21 @@ export function CalendarMain() {
   };
 
   const openEditorFor = (instance: EventInstance) => {
+    const calendar = calendars.find((item) => item.id === instance.calendarId);
+    if (!canEditEvent(instance, calendar)) return;
     setPeek(null);
     openEditRequest(instance.eventId, instance.start);
   };
+
+  /** Drag affordance is hidden for read-only calendars and cancelled events. */
+  const canDragInstance = useCallback(
+    (instance: EventInstance) =>
+      canDragEvent(
+        instance,
+        calendars.find((calendar) => calendar.id === instance.calendarId),
+      ),
+    [calendars],
+  );
 
   // Open the peek when the selection is set from outside (reminders, deep links).
   useEffect(() => {
@@ -328,8 +341,14 @@ export function CalendarMain() {
   };
 
   const handleMove = async (instance: EventInstance, newStart: Date, newEnd: Date) => {
+    const instanceCalendar = calendars.find(
+      (calendar) => calendar.id === instance.calendarId,
+    );
+    if (!canDragEvent(instance, instanceCalendar)) return;
     try {
       const full = await events.get(instance.eventId, instance.start);
+      const fullCalendar = calendars.find((calendar) => calendar.id === full.calendarId);
+      if (!canDragEvent(full, fullCalendar)) return;
       const input = buildEventInput(full);
       const nextRange = rangeToInputInZone(newStart, newEnd, full.allDay, full.timeZone);
       input.start = nextRange.start;
@@ -346,6 +365,8 @@ export function CalendarMain() {
   };
 
   const requestDelete = async (event: CalendarEvent, instanceStart: string | null) => {
+    const calendar = calendars.find((item) => item.id === event.calendarId);
+    if (!canDeleteEvent(event, calendar)) return;
     const title = event.title || t("calendar.untitled");
     if (isRecurringEvent(event)) {
       setPending({ kind: "delete", event, instanceStart });
@@ -388,6 +409,17 @@ export function CalendarMain() {
 
   const resolvePending = async (scope: RecurrenceEditScope) => {
     if (!pending) return;
+    const pendingCalendar = calendars.find(
+      (calendar) => calendar.id === pending.event.calendarId,
+    );
+    const allowed =
+      pending.kind === "update"
+        ? canEditEvent(pending.event, pendingCalendar)
+        : canDeleteEvent(pending.event, pendingCalendar);
+    if (!allowed) {
+      setPending(null);
+      return;
+    }
     try {
       if (pending.kind === "update") {
         await updateEventSeries(
@@ -491,6 +523,7 @@ export function CalendarMain() {
           onDayClick={(day) => navigate(day, "day")}
           onDayDoubleClick={quickCreateDefault}
           onMoveEvent={handleMove}
+          canDragEvent={canDragInstance}
         />
       );
     }
@@ -526,6 +559,7 @@ export function CalendarMain() {
         onOpenEvent={openEditorFor}
         onMoveEvent={handleMove}
         onQuickCreate={openQuickCreate}
+        canDragEvent={canDragInstance}
       />
     );
   };
@@ -602,6 +636,8 @@ export function CalendarMain() {
           calendars={calendars}
           onClose={() => setPeek(null)}
           onEdit={(event) => {
+            const calendar = calendars.find((item) => item.id === event.calendarId);
+            if (!canEditEvent(event, calendar)) return;
             const recurring = event.recurrence !== null || event.seriesId !== null;
             const instance = recurring
               ? (peek?.instanceStart ?? event.recurrenceId ?? null)
@@ -609,7 +645,11 @@ export function CalendarMain() {
             setPeek(null);
             openEditRequest(event.seriesId ?? event.id, instance);
           }}
-          onDelete={(event) => void requestDelete(event, peek?.instanceStart ?? event.recurrenceId ?? null)}
+          onDelete={(event) => {
+            const calendar = calendars.find((item) => item.id === event.calendarId);
+            if (!canDeleteEvent(event, calendar)) return;
+            void requestDelete(event, peek?.instanceStart ?? event.recurrenceId ?? null);
+          }}
         />
       ) : null}
 

@@ -56,6 +56,8 @@ export interface TimeGridViewProps {
   onOpenEvent: (event: EventInstance) => void;
   onMoveEvent: (event: EventInstance, start: Date, end: Date) => void;
   onQuickCreate: (seed: NewEventSeed, point: { x: number; y: number }) => void;
+  /** Read-only calendars and cancelled events must not start a move/resize. */
+  canDragEvent: (event: EventInstance) => boolean;
 }
 
 interface DragState {
@@ -96,6 +98,7 @@ export function TimeGridView({
   onOpenEvent,
   onMoveEvent,
   onQuickCreate,
+  canDragEvent,
 }: TimeGridViewProps) {
   const t = useT();
   const locale = useLanguage();
@@ -311,6 +314,7 @@ export function TimeGridView({
     const height = Math.max(18, ((endMin - startMin) / 60) * HOUR_HEIGHT);
     const compact = height < 34;
     const selected = selectedKey === instanceSelectionKeyForInstance(instance);
+    const draggable = canDragEvent(instance);
     return (
       <button
         key={instance.instanceKey}
@@ -334,15 +338,27 @@ export function TimeGridView({
         data-status={instance.status}
         data-declined={isEventDeclined(instance) || undefined}
         data-cancelled={isEventCancelled(instance) || undefined}
+        data-draggable={draggable ? undefined : "false"}
         aria-label={`${errorFallback(instance)} ${formatEventTimeRange(
           instance,
           t("calendar.allDay"),
           locale,
         )}`}
-        onPointerDown={(event) => startEventDrag(event, instance, segment, day)}
+        onPointerDown={(event) => {
+          if (!draggable) return;
+          startEventDrag(event, instance, segment, day);
+        }}
         onPointerMove={moveEventDrag}
         onPointerUp={endEventDrag}
         onPointerCancel={cancelDrag}
+        onClick={
+          draggable
+            ? undefined
+            : (event) => {
+                event.stopPropagation();
+                onSelectEvent(instance, event.currentTarget);
+              }
+        }
         onDoubleClick={(event) => {
           event.stopPropagation();
           if (Date.now() - lastDragAt.current < 250) return;
@@ -364,7 +380,7 @@ export function TimeGridView({
         {!compact && instance.location && height > 52 ? (
           <span className={styles.eventLocation}>{instance.location}</span>
         ) : null}
-        <span className={styles.resizeHandle} aria-hidden="true" />
+        {draggable ? <span className={styles.resizeHandle} aria-hidden="true" /> : null}
       </button>
     );
   };

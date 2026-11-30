@@ -12,7 +12,15 @@ import {
   Video20Regular,
 } from "@fluentui/react-icons";
 import type { Attendee, AttendeeStatus, Calendar, CalendarEvent } from "@/ipc/types";
-import { Avatar, Button, IconButton, Popover, Spinner, toast } from "@/components";
+import {
+  Avatar,
+  Button,
+  IconButton,
+  Popover,
+  Spinner,
+  Tooltip,
+  toast,
+} from "@/components";
 import { events, isIpcError } from "@/ipc/api";
 import { queryKeys } from "@/lib/queryKeys";
 import { useLanguage, useT } from "@/lib/i18n";
@@ -20,6 +28,11 @@ import { cn } from "@/lib/cn";
 import { formatTime } from "@/lib/format";
 import { formatEventTimeRange } from "./model";
 import { mapUrlFor, openExternal } from "./openExternal";
+import {
+  canDeleteEvent,
+  canEditEvent,
+  canRespondToEvent,
+} from "./permissions";
 import styles from "./EventPeek.module.css";
 
 export interface EventPeekProps {
@@ -115,6 +128,9 @@ export function EventPeek({
   const event = query.data;
   const calendar = event ? calendars.find((item) => item.id === event.calendarId) : undefined;
   const color = event?.color ?? calendar?.color ?? "var(--accent)";
+  const canEdit = event ? canEditEvent(event, calendar) : false;
+  const canDelete = event ? canDeleteEvent(event, calendar) : false;
+  const canRespond = event ? canRespondToEvent(event) : false;
   const otherAttendees = event
     ? event.attendees.filter(
         (attendee) =>
@@ -268,7 +284,7 @@ export function EventPeek({
             </div>
           ) : null}
 
-          {event.attendees.length > 0 || event.isOrganizer ? (
+          {canRespond ? (
             <div className={styles.responseRow} role="group" aria-label={t("calendar.peek.yourResponse")}>
               {(
                 [
@@ -282,6 +298,7 @@ export function EventPeek({
                   size="small"
                   appearance={event.myResponse === status ? "primary" : "outline"}
                   loading={respond.isPending && respond.variables === status}
+                  disabled={respond.isPending}
                   onClick={() => respond.mutate(status)}
                 >
                   {t(labelKey)}
@@ -291,19 +308,29 @@ export function EventPeek({
           ) : null}
 
           <div className={styles.footer}>
-            <Button
-              size="small"
-              icon={<Edit20Regular />}
-              onClick={() => onEdit(event)}
+            <Tooltip
+              content={t("calendar.event.readOnlyEdit")}
+              disabled={canEdit}
+              placement="top"
             >
-              {t("calendar.peek.edit")}
-            </Button>
+              <Button
+                size="small"
+                icon={<Edit20Regular />}
+                disabled={!canEdit}
+                onClick={() => {
+                  if (canEdit) onEdit(event);
+                }}
+              >
+                {t("calendar.peek.edit")}
+              </Button>
+            </Tooltip>
             <span className={styles.spacer} />
             <IconButton
               size="small"
               icon={<Delete20Regular />}
               label={t("calendar.peek.delete")}
-              disabled={Boolean(calendar?.isReadOnly)}
+              tooltip={canDelete ? undefined : t("calendar.event.readOnlyDelete")}
+              disabled={!canDelete}
               onClick={() => onDelete(event)}
             />
           </div>

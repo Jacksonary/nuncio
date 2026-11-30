@@ -13,6 +13,8 @@ import { useShellStore } from "@/lib/store";
 import { DEFAULT_SETTINGS } from "@/lib/useSettings";
 import { CalendarSidebar } from "./Sidebar";
 import { CalendarMain } from "./Main";
+import { cachedEventCalendarId } from "./actions";
+import { isCalendarReadOnly } from "./permissions";
 import {
   DEFAULT_CALENDAR_SETTINGS,
   addMinutes,
@@ -78,36 +80,97 @@ function stepPeriod(direction: 1 | -1): void {
   useShellStore.getState().setSelection("calendar", { date: formatDateOnly(next) });
 }
 
+/** The selected event's calendar is read-only, so Delete must be a silent no-op. */
+function selectedEventInReadOnlyCalendar(): boolean {
+  const { eventId, instanceStart } = useShellStore.getState().selection.calendar;
+  if (!eventId) return false;
+  const calendarId = cachedEventCalendarId(eventId, instanceStart);
+  if (!calendarId) return false;
+  const calendars =
+    queryClient.getQueryData<Calendar[]>(queryKeys.calendars()) ?? [];
+  const calendar = calendars.find((item) => item.id === calendarId);
+  return isCalendarReadOnly(calendar);
+}
+
 function deleteSelected(): void {
   if (!useShellStore.getState().selection.calendar.eventId) return;
+  if (selectedEventInReadOnlyCalendar()) return;
   useCalendarUiStore.getState().requestDeleteSelected();
 }
 
+/**
+ * Modal safety: the window-level shortcut listener still runs while a dialog
+ * holds focus, so shortcuts must not act on the calendar behind it.
+ */
+function noDialogOpen(): boolean {
+  if (useCalendarUiStore.getState().editor) return false;
+  return document.querySelector('[role="dialog"], [role="alertdialog"]') === null;
+}
+
 const hotkeys: HotkeyDefinition[] = [
-  { id: "calendar.view.day", keys: "Mod+Shift+D", handler: () => setView("day") },
-  { id: "calendar.view.workWeek", keys: "Mod+Shift+E", handler: () => setView("workWeek") },
-  { id: "calendar.view.week", keys: "Mod+Shift+W", handler: () => setView("week") },
-  { id: "calendar.view.month", keys: "Mod+Shift+M", handler: () => setView("month") },
-  { id: "calendar.view.year", keys: "Mod+Shift+Y", handler: () => setView("year") },
-  { id: "calendar.view.agenda", keys: "Mod+Shift+A", handler: () => setView("agenda") },
-  { id: "calendar.today", keys: "T", handler: goToday },
+  {
+    id: "calendar.view.day",
+    keys: "Mod+Shift+D",
+    handler: () => setView("day"),
+    enabled: noDialogOpen,
+  },
+  {
+    id: "calendar.view.workWeek",
+    keys: "Mod+Shift+E",
+    handler: () => setView("workWeek"),
+    enabled: noDialogOpen,
+  },
+  {
+    id: "calendar.view.week",
+    keys: "Mod+Shift+W",
+    handler: () => setView("week"),
+    enabled: noDialogOpen,
+  },
+  {
+    id: "calendar.view.month",
+    keys: "Mod+Shift+M",
+    handler: () => setView("month"),
+    enabled: noDialogOpen,
+  },
+  {
+    id: "calendar.view.year",
+    keys: "Mod+Shift+Y",
+    handler: () => setView("year"),
+    enabled: noDialogOpen,
+  },
+  {
+    id: "calendar.view.agenda",
+    keys: "Mod+Shift+A",
+    handler: () => setView("agenda"),
+    enabled: noDialogOpen,
+  },
+  { id: "calendar.today", keys: "T", handler: goToday, enabled: noDialogOpen },
   {
     id: "calendar.previous",
     keys: "ArrowLeft",
     handler: () => stepPeriod(-1),
+    enabled: noDialogOpen,
     preventDefault: true,
   },
   {
     id: "calendar.next",
     keys: "ArrowRight",
     handler: () => stepPeriod(1),
+    enabled: noDialogOpen,
     preventDefault: true,
   },
-  { id: "calendar.newEvent", keys: "Mod+N", handler: startNewEvent, preventDefault: true },
+  {
+    id: "calendar.newEvent",
+    keys: "Mod+N",
+    handler: startNewEvent,
+    enabled: noDialogOpen,
+    preventDefault: true,
+  },
   {
     id: "calendar.deleteEvent",
     keys: "Delete",
     handler: deleteSelected,
+    enabled: noDialogOpen,
     preventDefault: true,
   },
 ];

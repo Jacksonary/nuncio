@@ -9,7 +9,12 @@ import { toIsoDate } from "@/lib/format";
 import type { HotkeyDefinition } from "@/lib/hotkeys";
 import { useShellStore } from "@/lib/store";
 import type { Task } from "@/ipc/types";
-import { deleteTaskWithUndo, findCachedTask, setTaskMyDay } from "./actions";
+import {
+  deleteTaskWithUndo,
+  findCachedTask,
+  isCachedTaskReadOnly,
+  setTaskMyDay,
+} from "./actions";
 import { TodoMain } from "./Main";
 import { TodoSidebar } from "./Sidebar";
 import { useTodoUiStore } from "./uiStore";
@@ -67,6 +72,22 @@ function noDialogOpen(): boolean {
   return document.querySelector('[role="dialog"], [role="alertdialog"]') === null;
 }
 
+/**
+ * Window-level shortcuts bypass the row's own read-only checks, so the
+ * selected task's list is checked from the query cache here as well. A task
+ * that is not cached yet is left to the action guard (which can await it).
+ */
+function selectedTaskWritable(): boolean {
+  const id = useShellStore.getState().selection.todo.taskId;
+  if (!id) return true;
+  const cached = findCachedTask(id);
+  return cached ? !isCachedTaskReadOnly(cached) : true;
+}
+
+function canMutateSelectedTask(): boolean {
+  return noDialogOpen() && selectedTaskWritable();
+}
+
 const hotkeys: HotkeyDefinition[] = [
   {
     id: "todo.newTask",
@@ -79,13 +100,14 @@ const hotkeys: HotkeyDefinition[] = [
     id: "todo.deleteTask",
     keys: "Delete",
     handler: deleteSelectedTask,
-    enabled: noDialogOpen,
+    enabled: canMutateSelectedTask,
     preventDefault: true,
   },
   {
     id: "todo.toggleMyDay",
     keys: "Mod+T",
     handler: toggleMyDayForSelected,
+    // My Day is local-only, so read-only lists may still use this shortcut.
     enabled: noDialogOpen,
     preventDefault: true,
   },

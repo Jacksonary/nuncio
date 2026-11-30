@@ -104,6 +104,8 @@ export const calendar: {
     "calendar.peek.reminder": "提醒：{value}",
     "calendar.peek.calendar": "日历：{name}",
     "calendar.peek.private": "私密事件",
+    "calendar.event.readOnlyEdit": "该日历为只读，无法编辑此事件。",
+    "calendar.event.readOnlyDelete": "该日历为只读，无法删除此事件。",
 
     "calendar.reminder.none": "无",
     "calendar.reminder.atStart": "开始时",
@@ -335,6 +337,8 @@ export const calendar: {
     "calendar.peek.reminder": "Reminder: {value}",
     "calendar.peek.calendar": "Calendar: {name}",
     "calendar.peek.private": "Private event",
+    "calendar.event.readOnlyEdit": "This calendar is read-only; this event cannot be edited.",
+    "calendar.event.readOnlyDelete": "This calendar is read-only; this event cannot be deleted.",
 
     "calendar.reminder.none": "None",
     "calendar.reminder.atStart": "At start time",

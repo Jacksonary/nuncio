@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Task } from "@/ipc/types";
+import type { Task, TaskList } from "@/ipc/types";
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   setCompleted: vi.fn(),
+  setImportance: vi.fn(),
+  setMyDay: vi.fn(),
+  move: vi.fn(),
   deleteTask: vi.fn(),
   show: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
+  info: vi.fn(),
 }));
 
 vi.mock("@/ipc/api", () => ({
@@ -16,6 +20,9 @@ vi.mock("@/ipc/api", () => ({
   tasks: {
     create: mocks.create,
     setCompleted: mocks.setCompleted,
+    setImportance: mocks.setImportance,
+    setMyDay: mocks.setMyDay,
+    move: mocks.move,
     delete: mocks.deleteTask,
   },
 }));
@@ -25,11 +32,20 @@ vi.mock("@/components", () => ({
     show: mocks.show,
     success: mocks.success,
     error: mocks.error,
+    info: mocks.info,
   },
 }));
 
 import { t } from "@/lib/i18n";
-import { deleteTaskWithUndo } from "./actions";
+import { queryKeys } from "@/lib/queryKeys";
+import { queryClient } from "@/lib/queryClient";
+import {
+  deleteTaskWithUndo,
+  moveTaskToList,
+  setTaskCompleted,
+  setTaskImportance,
+  setTaskMyDay,
+} from "./actions";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -54,6 +70,20 @@ function makeTask(overrides: Partial<Task> = {}): Task {
   };
 }
 
+function makeList(id: string, isReadOnly: boolean): TaskList {
+  return {
+    id,
+    accountId: "local",
+    name: id,
+    color: "#0f6cbd",
+    isDefault: false,
+    isReadOnly,
+    wellKnownListName: "none",
+    incompleteCount: 0,
+    sortOrder: 0,
+  };
+}
+
 interface UndoToast {
   type?: string;
   title: string;
@@ -71,6 +101,77 @@ async function deleteThenUndo(task: Task): Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  queryClient.clear();
+});
+
+describe("read-only action guards", () => {
+  it("refuses to delete a task whose list is read-only", async () => {
+    queryClient.setQueryData(queryKeys.taskLists(), [makeList("ro", true)]);
+
+    const deleted = await deleteTaskWithUndo(makeTask({ listId: "ro" }));
+
+    expect(deleted).toBe(false);
+    expect(mocks.deleteTask).not.toHaveBeenCalled();
+    expect(mocks.info).toHaveBeenCalledWith(t("todo.readOnly.blocked"));
+  });
+
+  it("refuses to complete a task whose list is read-only", async () => {
+    queryClient.setQueryData(queryKeys.taskLists(), [makeList("ro", true)]);
+
+    await setTaskCompleted(makeTask({ listId: "ro", status: "notStarted" }), true);
+
+    expect(mocks.setCompleted).not.toHaveBeenCalled();
+    expect(mocks.info).toHaveBeenCalledWith(t("todo.readOnly.blocked"));
+  });
+
+  it("refuses to change importance on a read-only list", async () => {
+    queryClient.setQueryData(queryKeys.taskLists(), [makeList("ro", true)]);
+
+    await setTaskImportance(makeTask({ listId: "ro" }), "high");
+
+    expect(mocks.setImportance).not.toHaveBeenCalled();
+    expect(mocks.info).toHaveBeenCalledWith(t("todo.readOnly.blocked"));
+  });
+
+  it("refuses to move a task out of or into a read-only list", async () => {
+    queryClient.setQueryData(queryKeys.taskLists(), [
+      makeList("ro", true),
+      makeList("writable", false),
+    ]);
+    queryClient.setQueryData(
+      queryKeys.task("task-1"),
+      makeTask({ id: "task-1", listId: "ro" }),
+    );
+
+    const out = await moveTaskToList("task-1", "writable", "writable");
+    const into = await moveTaskToList("task-2", "ro", "ro");
+
+    expect(out).toBe(false);
+    expect(into).toBe(false);
+    expect(mocks.move).not.toHaveBeenCalled();
+    expect(mocks.info).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows My Day even when the list is read-only", async () => {
+    queryClient.setQueryData(queryKeys.taskLists(), [makeList("ro", true)]);
+    mocks.setMyDay.mockResolvedValue(makeTask({ listId: "ro", myDayDate: "2026-06-01" }));
+
+    await setTaskMyDay(makeTask({ listId: "ro" }), "2026-06-01");
+
+    expect(mocks.setMyDay).toHaveBeenCalledWith("task-1", "2026-06-01");
+    expect(mocks.info).not.toHaveBeenCalled();
+  });
+
+  it("still deletes from a writable list", async () => {
+    queryClient.setQueryData(queryKeys.taskLists(), [makeList("writable", false)]);
+    mocks.deleteTask.mockResolvedValue(undefined);
+
+    const deleted = await deleteTaskWithUndo(makeTask({ listId: "writable" }));
+
+    expect(deleted).toBe(true);
+    expect(mocks.deleteTask).toHaveBeenCalledWith("task-1");
+    expect(mocks.info).not.toHaveBeenCalled();
+  });
 });
 
 describe("undo of a completed task", () => {

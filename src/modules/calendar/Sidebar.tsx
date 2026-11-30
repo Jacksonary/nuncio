@@ -46,6 +46,7 @@ import {
   weekdayHeaders,
 } from "./dates";
 import { eventSpansDay } from "./model";
+import { canManageCalendar } from "./permissions";
 import {
   ColorCalendarDialog,
   CreateCalendarDialog,
@@ -252,37 +253,43 @@ export function CalendarSidebar() {
     [client, t],
   );
 
-  const calendarMenu = (calendar: Calendar): MenuEntry[] => [
-    {
-      id: "rename",
-      label: t("calendar.sidebar.renameCalendar"),
-      icon: <Edit20Regular />,
-      disabled: calendar.isReadOnly,
-      onSelect: () => setDialog({ kind: "rename", calendar }),
-    },
-    {
-      id: "color",
-      label: t("calendar.sidebar.changeColor"),
-      icon: <Color20Regular />,
-      disabled: calendar.isReadOnly,
-      onSelect: () => setDialog({ kind: "color", calendar }),
-    },
-    {
-      id: "export",
-      label: t("calendar.sidebar.exportIcs"),
-      icon: <ArrowDownload20Regular />,
-      onSelect: () => void exportCalendar(calendar),
-    },
-    { type: "separator" },
-    {
-      id: "delete",
-      label: t("calendar.sidebar.deleteCalendar"),
-      icon: <Delete20Regular />,
-      danger: true,
-      disabled: calendar.isReadOnly,
-      onSelect: () => void removeCalendar(calendar),
-    },
-  ];
+  // Subscription calendars are read-only for events, but the local calendar
+  // record can still be renamed, recolored and removed. Only provider-managed
+  // read-only calendars lock these actions.
+  const calendarMenu = (calendar: Calendar): MenuEntry[] => {
+    const manageable = canManageCalendar(calendar);
+    return [
+      {
+        id: "rename",
+        label: t("calendar.sidebar.renameCalendar"),
+        icon: <Edit20Regular />,
+        disabled: !manageable,
+        onSelect: () => setDialog({ kind: "rename", calendar }),
+      },
+      {
+        id: "color",
+        label: t("calendar.sidebar.changeColor"),
+        icon: <Color20Regular />,
+        disabled: !manageable,
+        onSelect: () => setDialog({ kind: "color", calendar }),
+      },
+      {
+        id: "export",
+        label: t("calendar.sidebar.exportIcs"),
+        icon: <ArrowDownload20Regular />,
+        onSelect: () => void exportCalendar(calendar),
+      },
+      { type: "separator" },
+      {
+        id: "delete",
+        label: t("calendar.sidebar.deleteCalendar"),
+        icon: <Delete20Regular />,
+        danger: true,
+        disabled: !manageable,
+        onSelect: () => void removeCalendar(calendar),
+      },
+    ];
+  };
 
   const addMenuItems: MenuEntry[] = [
     {

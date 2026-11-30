@@ -36,6 +36,8 @@ export interface MonthViewProps {
   onDayClick: (day: Date) => void;
   onDayDoubleClick: (day: Date, point: { x: number; y: number }) => void;
   onMoveEvent: (event: EventInstance, start: Date, end: Date) => void;
+  /** Read-only calendars and cancelled events must not start a move drag. */
+  canDragEvent: (event: EventInstance) => boolean;
 }
 
 const MAX_CHIPS = 3;
@@ -52,6 +54,7 @@ export function MonthView({
   onDayClick,
   onDayDoubleClick,
   onMoveEvent,
+  canDragEvent,
 }: MonthViewProps) {
   const t = useT();
   const locale = useLanguage();
@@ -195,12 +198,14 @@ export function MonthView({
                     <div className={styles.chips}>
                       {visible.map((event) => {
                         const selected = selectedKey === instanceSelectionKeyForInstance(event);
+                        const draggable = canDragEvent(event);
                         return (
                           <button
                             key={event.instanceKey}
                             type="button"
                             data-month-event=""
-                            draggable
+                            draggable={draggable}
+                            data-draggable={draggable ? undefined : "false"}
                             className={cn(styles.chip, selected && styles.chipSelected)}
                             style={{ ["--event-color" as string]: event.color }}
                             data-show-as={event.showAs}
@@ -216,6 +221,10 @@ export function MonthView({
                               onOpenEvent(event);
                             }}
                             onDragStart={(dragEvent) => {
+                              if (!draggable) {
+                                dragEvent.preventDefault();
+                                return;
+                              }
                               dragEvent.dataTransfer.setData(DRAG_TYPE, event.instanceKey);
                               dragEvent.dataTransfer.effectAllowed = "move";
                             }}

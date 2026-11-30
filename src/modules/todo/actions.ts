@@ -9,7 +9,7 @@ import { toast } from "@/components";
 import { t } from "@/lib/i18n";
 import { queryKeys, queryKeyPrefixes } from "@/lib/queryKeys";
 import { queryClient } from "@/lib/queryClient";
-import { taskToInput } from "./logic";
+import { isReadOnlyListId, isReadOnlyTask, taskToInput } from "./logic";
 
 export function errorMessage(error: unknown): string {
   if (isIpcError(error)) return error.message;
@@ -44,6 +44,28 @@ export function findCachedTask(id: string): Task | null {
     if (found) return found;
   }
   return null;
+}
+
+/** Latest known task lists; the sidebar and main pane own this query. */
+export function findCachedTaskLists(): TaskList[] {
+  return queryClient.getQueryData<TaskList[]>(queryKeys.taskLists()) ?? [];
+}
+
+/**
+ * Read-only checks shared by every action. Hotkeys and detail panes call the
+ * same actions, so the guard lives here instead of relying on disabled props:
+ * a window-level shortcut must not be able to mutate a provider-owned list.
+ */
+export function isCachedTaskReadOnly(task: Pick<Task, "listId"> | null | undefined): boolean {
+  return isReadOnlyTask(task, findCachedTaskLists());
+}
+
+export function isCachedListReadOnly(listId: string | null | undefined): boolean {
+  return isReadOnlyListId(findCachedTaskLists(), listId);
+}
+
+function blockReadOnly(): void {
+  toast.info(t("todo.readOnly.blocked"));
 }
 
 export function patchTaskCaches(id: string, update: (task: Task) => Task): void {
@@ -91,6 +113,10 @@ export async function setTaskCompleted(task: Task, completed: boolean): Promise<
   const previous = findCachedTask(task.id) ?? task;
   const desired = completed ? "completed" : "notStarted";
   if (previous.status === desired) return;
+  if (isCachedTaskReadOnly(previous)) {
+    blockReadOnly();
+    return;
+  }
   const optimistic: Partial<Task> = {
     status: completed ? "completed" : "notStarted",
     completedAt: completed ? new Date().toISOString() : null,
@@ -109,6 +135,10 @@ export async function setTaskCompleted(task: Task, completed: boolean): Promise<
 export async function setTaskImportance(task: Task, importance: Task["importance"]): Promise<void> {
   const previous = findCachedTask(task.id) ?? task;
   if (previous.importance === importance) return;
+  if (isCachedTaskReadOnly(previous)) {
+    blockReadOnly();
+    return;
+  }
   patchTaskCaches(task.id, (current) => ({ ...current, importance }));
   try {
     const saved = await tasksApi.setImportance(task.id, importance);
@@ -122,6 +152,9 @@ export async function setTaskImportance(task: Task, importance: Task["importance
 }
 
 export async function setTaskMyDay(task: Task, date: Task["myDayDate"]): Promise<void> {
+  // My Day is a local-only view field for every provider: even a read-only
+  // list may add/remove tasks from it, so this action is intentionally not
+  // covered by the read-only guard.
   const previous = findCachedTask(task.id) ?? task;
   if (previous.myDayDate === date) return;
   patchTaskCaches(task.id, (current) => ({ ...current, myDayDate: date }));
@@ -143,6 +176,10 @@ export async function moveTaskToList(
 ): Promise<boolean> {
   const previous = findCachedTask(taskId);
   if (previous?.listId === listId) return false;
+  if (isCachedTaskReadOnly(previous) || isCachedListReadOnly(listId)) {
+    blockReadOnly();
+    return false;
+  }
   if (previous) patchTaskCaches(taskId, (current) => ({ ...current, listId }));
   try {
     const saved = await tasksApi.move(taskId, listId);
@@ -173,6 +210,10 @@ export interface SaveTaskOptions {
  */
 export function saveTask(id: string, input: TaskInput, options?: SaveTaskOptions): Promise<Task | null> {
   const previous = findCachedTask(id);
+  if (isCachedTaskReadOnly(previous)) {
+    blockReadOnly();
+    return Promise.resolve(null);
+  }
   if (options?.optimistic && previous) {
     patchTaskCaches(id, (current) => ({ ...current, ...options.optimistic }));
   }
@@ -213,6 +254,10 @@ export function updateTaskFields(
 }
 
 export async function createTask(listId: string, input: TaskInput): Promise<Task | null> {
+  if (isCachedListReadOnly(listId)) {
+    blockReadOnly();
+    return null;
+  }
   try {
     const task = await tasksApi.create(listId, input);
     invalidateAllTaskData();
@@ -224,6 +269,7 @@ export async function createTask(listId: string, input: TaskInput): Promise<Task
 }
 
 export async function reorderTasks(listId: string, ids: string[]): Promise<void> {
+  if (isCachedListReadOnly(listId)) return;
   const snapshot = snapshotTaskQueries();
   const order = new Map(ids.map((id, index) => [id, index]));
   for (const [key, data] of snapshot) {
@@ -290,6 +336,10 @@ async function restoreDeletedTask(task: Task): Promise<void> {
 
 export async function deleteTaskWithUndo(task: Task): Promise<boolean> {
   const snapshot = findCachedTask(task.id) ?? task;
+  if (isCachedTaskReadOnly(snapshot)) {
+    blockReadOnly();
+    return false;
+  }
   removeTaskFromCaches(task.id);
   try {
     await tasksApi.delete(task.id);
@@ -339,6 +389,10 @@ export async function updateTaskList(
   name: string | null,
   color: string | null,
 ): Promise<TaskList | null> {
+  if (isCachedListReadOnly(id)) {
+    blockReadOnly();
+    return null;
+  }
   try {
     const list = await tasksApi.updateList(id, name, color);
     void queryClient.invalidateQueries({ queryKey: queryKeyPrefixes.taskLists });
@@ -350,6 +404,10 @@ export async function updateTaskList(
 }
 
 export async function deleteTaskList(id: string): Promise<boolean> {
+  if (isCachedListReadOnly(id)) {
+    blockReadOnly();
+    return false;
+  }
   try {
     await tasksApi.deleteList(id);
     invalidateAllTaskData();
