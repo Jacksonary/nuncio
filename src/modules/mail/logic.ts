@@ -95,6 +95,58 @@ export function messageIds(rows: MessageRow[]): string[] {
     .map((row) => row.summary.id);
 }
 
+/* ─────────────────────── Unread list encoding ───────────────────────── */
+
+/** The message fields that decide whether a row reads as unread. */
+export type UnreadSummary = Pick<
+  MessageSummary,
+  "threadCount" | "threadUnread" | "seen" | "isDraft"
+>;
+
+export interface UnreadIndicatorState {
+  /** The list encodes unread at all: reserve the indicator slot, apply bold. */
+  enabled: boolean;
+  /** This row reads as unread (bold sender/subject, accent date). */
+  unread: boolean;
+  /** Draw the accent dot whenever the row reads as unread. */
+  dot: boolean;
+}
+
+/**
+ * Drafts and the outbox tray have no read state to speak of. Every other role
+ * — including junk, trash, sent and a cross-account search — marks unread
+ * rows with a dot when the message itself is unread.
+ */
+export function listShowsUnread(role: FolderRole | null): boolean {
+  return role !== "drafts" && role !== "outbox";
+}
+
+/**
+ * Thread-aware unread state for one list row. A thread row follows its unread
+ * count; a single message follows its own \Seen flag. Drafts and outbox rows
+ * never count as unread.
+ */
+export function rowIsUnread(summary: UnreadSummary, isOutbox = false): boolean {
+  if (isOutbox || summary.isDraft) return false;
+  if (summary.threadCount > 1) return summary.threadUnread > 0;
+  return !summary.seen;
+}
+
+/**
+ * Combined row descriptor used by the list: whether unread encoding applies
+ * to this view, whether the row is unread, and whether to paint the dot.
+ * Every unread row gets the dot — an unread-only filter is no exception.
+ */
+export function unreadIndicator(input: {
+  role: FolderRole | null;
+  summary: UnreadSummary;
+  isOutbox?: boolean;
+}): UnreadIndicatorState {
+  const enabled = listShowsUnread(input.role);
+  const unread = enabled && rowIsUnread(input.summary, input.isOutbox ?? false);
+  return { enabled, unread, dot: unread };
+}
+
 /* ─────────────────────────── Multi-selection ─────────────────────────── */
 
 export interface SelectionState {

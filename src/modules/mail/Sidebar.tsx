@@ -675,6 +675,10 @@ export function MailSidebar() {
         onSelect: () => void handleToggleSync(folder),
       },
     ];
+    // Sent, Drafts and Outbox have no meaningful unread state.
+    if (folder.role === "sent" || folder.role === "drafts" || folder.role === "outbox") {
+      return items.filter((item) => item.id !== "mark-read");
+    }
     return items;
   }, [
     handleDeleteFolder,

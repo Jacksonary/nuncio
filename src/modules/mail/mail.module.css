@@ -557,7 +557,43 @@
   border-radius: 0 3px 3px 0;
 }
 
+/* Unread reads as a red badge on the avatar's top-left corner rather than a
+   slot at the far left of the row. The wrapper only anchors the badge; read
+   and unread rows keep exactly the same layout. */
+.rowAvatarWrap {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: flex-start;
+  margin-top: 1px;
+}
+
+.unreadBadge {
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  z-index: 2;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  /* A ring in the row surface separates the dot from the avatar behind it,
+     including on hover and selected rows. */
+  box-shadow: 0 0 0 2px var(--surface);
+  pointer-events: none;
+}
+
+.messageRow:hover .unreadBadge {
+  box-shadow: 0 0 0 2px var(--surface-hover);
+}
+
+.messageRowSelected .unreadBadge,
+.messageRowSelected:hover .unreadBadge {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, var(--surface));
+}
+
 .rowCheckbox {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -566,7 +602,6 @@
 
 .rowAvatar {
   flex: none;
-  margin-top: 1px;
 }
 
 .rowBody {

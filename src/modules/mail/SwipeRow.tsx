@@ -21,9 +21,15 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import type { HoverAction } from "@/ipc/types";
 import { cn } from "@/lib/cn";
 import styles from "./mail.module.css";
+
+/**
+ * Swipe actions are a superset of the hover actions: a row in Archive, Trash
+ * or Junk swipes to restore rather than archive, which the hover vocabulary
+ * does not name.
+ */
+export type SwipeAction = "archive" | "delete" | "flag" | "read" | "move" | "restore";
 
 /** Horizontal movement (px) before a gesture is treated as a swipe. */
 const HORIZONTAL_INTENT = 24;
@@ -35,7 +41,7 @@ const MAX_OFFSET = 112;
 export type SwipeTone = "accent" | "danger" | "neutral";
 
 export interface SwipeActionDescriptor {
-  action: HoverAction;
+  action: SwipeAction;
   label: string;
   icon: ReactNode;
   tone: SwipeTone;
@@ -46,7 +52,7 @@ export interface SwipeableRowProps {
   swipeRight: SwipeActionDescriptor | null;
   /** Action revealed when the content is swiped left. */
   swipeLeft: SwipeActionDescriptor | null;
-  onAction: (action: HoverAction) => void;
+  onAction: (action: SwipeAction) => void;
   disabled?: boolean;
   className?: string;
   children: ReactNode;
@@ -163,7 +169,7 @@ export function SwipeableRow({
         }
       }
       const finalOffset = offsetRef.current;
-      let action: HoverAction | null = null;
+      let action: SwipeAction | null = null;
       if (commit && gesture.horizontal && Math.abs(finalOffset) >= COMMIT_DISTANCE) {
         action = finalOffset > 0 ? swipeRight?.action ?? null : swipeLeft?.action ?? null;
       }

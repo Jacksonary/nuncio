@@ -14,11 +14,14 @@ import {
   secondaryNodes,
   messageIds,
   nextAfterRemoval,
+  listShowsUnread,
   parseUnifiedFolderId,
+  rowIsUnread,
   searchCoverageNotice,
   selectionReducer,
   splitAccountFolders,
   unifiedFolderId,
+  unreadIndicator,
   type FolderNode,
   type SelectionState,
 } from "./logic";
@@ -464,5 +467,80 @@ describe("searchCoverageNotice", () => {
       key: "mail.search.coverage.unavailable",
       params: { message: "timed out" },
     });
+  });
+});
+
+describe("unread list indicators", () => {
+  function summary(overrides: Partial<MessageSummary> = {}): MessageSummary {
+    return { ...makeSummary("m1", "2026-11-12T10:00:00Z"), ...overrides };
+  }
+
+  it("enables unread encoding in mail folders and unified views", () => {
+    for (const role of [
+      "inbox",
+      "all",
+      "archive",
+      "flagged",
+      "important",
+      "junk",
+      "trash",
+      "other",
+      "sent",
+    ] as const) {
+      expect(listShowsUnread(role)).toBe(true);
+    }
+    // A cross-account search has neither a folder nor a unified role.
+    expect(listShowsUnread(null)).toBe(true);
+  });
+
+  it("does not encode unread in drafts or outbox", () => {
+    expect(listShowsUnread("drafts")).toBe(false);
+    expect(listShowsUnread("outbox")).toBe(false);
+  });
+
+  it("reads a single message from its own seen flag", () => {
+    expect(rowIsUnread(summary({ seen: false }))).toBe(true);
+    expect(rowIsUnread(summary({ seen: true }))).toBe(false);
+  });
+
+  it("reads a thread from its unread count", () => {
+    expect(
+      rowIsUnread(summary({ threadCount: 3, threadUnread: 1, seen: true })),
+    ).toBe(true);
+    expect(
+      rowIsUnread(summary({ threadCount: 3, threadUnread: 0, seen: false })),
+    ).toBe(false);
+  });
+
+  it("never marks drafts or outbox rows unread", () => {
+    expect(rowIsUnread(summary({ seen: false, isDraft: true }))).toBe(false);
+    expect(rowIsUnread(summary({ seen: false }), true)).toBe(false);
+  });
+
+  it("paints the dot in an enabled list, including a cross-account search", () => {
+    expect(
+      unreadIndicator({ role: null, summary: summary({ seen: false }) }),
+    ).toEqual({ enabled: true, unread: true, dot: true });
+  });
+
+  it("paints the dot on every unread row, even in an unread-only list", () => {
+    expect(
+      unreadIndicator({ role: "inbox", summary: summary({ seen: false }) }),
+    ).toEqual({ enabled: true, unread: true, dot: true });
+  });
+
+  it("suppresses both weight and dot in drafts and outbox", () => {
+    for (const role of ["drafts", "outbox"] as const) {
+      expect(
+        unreadIndicator({ role, summary: summary({ seen: false }) }),
+      ).toEqual({ enabled: false, unread: false, dot: false });
+    }
+    expect(
+      unreadIndicator({
+        role: "inbox",
+        summary: summary({ seen: false }),
+        isOutbox: true,
+      }),
+    ).toEqual({ enabled: true, unread: false, dot: false });
   });
 });

@@ -31,6 +31,7 @@ import {
   Flag16Regular,
   Important16Regular,
   Mail16Regular,
+  MailInbox16Regular,
   MailRead16Regular,
   MailUnread16Regular,
   Options16Regular,
@@ -78,7 +79,6 @@ import {
 import type {
   Folder,
   FolderRole,
-  HoverAction,
   MailFilter,
   MailScope,
   MessageListQuery,
@@ -98,6 +98,16 @@ import {
   useMessageActions,
 } from "./actions";
 import { onMailCommand } from "./commands";
+import {
+  filterMoveTargets,
+  intersectActionAvailability,
+  resolveBulkActions,
+  resolveMessageActions,
+  resolveSwipeActions,
+  type ActionAvailabilityMap,
+  type MessageActionInput,
+  type SwipeActionAvailability,
+} from "./actionAvailability";
 import { openTaskFromMessage } from "./taskDialog";
 import { useMailCompose } from "./composeIntegration";
 import {
@@ -113,6 +123,7 @@ import {
   safeFilename,
   searchCoverageNotice,
   selectionReducer,
+  unreadIndicator,
   type DateGroupKey,
   type MessageRow,
 } from "./logic";
@@ -124,10 +135,11 @@ import {
   useMailSettings,
   useMailSyncing,
   useUnifiedAccounts,
+  type FolderChoice,
 } from "./queries";
 import { useConversationView } from "./conversationPrefs";
 import { isOutboxMessageId, outboxItemId, outboxStatusKey, parseOutboxStatus } from "./outbox";
-import { SwipeableRow, type SwipeActionDescriptor } from "./SwipeRow";
+import { SwipeableRow, type SwipeAction, type SwipeActionDescriptor } from "./SwipeRow";
 import styles from "./mail.module.css";
 
 function errorText(error: unknown): string {
@@ -157,6 +169,24 @@ function senderName(summary: MessageSummary): string {
   const from = summary.from;
   if (!from) return t("mail.list.unknownSender");
   return from.name?.trim() || from.email;
+}
+
+/**
+ * Folders a Move menu may offer for these messages: same account, selectable
+ * only, and never the folder every target already sits in. A multi-account
+ * selection has no single destination, so it gets no menu.
+ */
+function moveTargetsFor(
+  choices: readonly FolderChoice[],
+  summaries: readonly MessageSummary[],
+): FolderChoice[] {
+  const projected = choices.map((choice) => ({
+    choice,
+    accountId: choice.account.id,
+    folderId: choice.folder.id,
+    isSelectable: choice.folder.isSelectable,
+  }));
+  return filterMoveTargets(projected, summaries).map((entry) => entry.choice);
 }
 
 /** Row height of the fixed list density, used for scroll/virtual-list estimates. */
@@ -357,6 +387,10 @@ export function MessageList() {
     return null;
   }, [advanced, effectiveFolder, folder, searchText, unifiedRole]);
 
+  // A real folder decides by its own role; a unified view by its role. A
+  // cross-account search has neither and still shows unread state.
+  const listRole = folder?.role ?? unifiedRole ?? null;
+
   const listQuery = useMemo<MessageListQuery>(
     () => ({
       scope: scope ?? { kind: "folder", folderId: "" },
@@ -425,6 +459,90 @@ export function MessageList() {
 
   const activeMessage = messageId ? summaryById.get(messageId) ?? null : null;
   const targets = useMemo(() => actionTargets(selected, messageId), [messageId, selected]);
+
+  /**
+   * Resolver input for one message. The role always comes from the message's
+   * own folder (`summary.folderId`), never from the folder selected in the
+   * sidebar: a global search can mix rows from several folders and accounts.
+   */
+  const actionInputFor = useCallback(
+    (summary: MessageSummary): MessageActionInput => {
+      const outbox = isOutboxMessageId(summary.id);
+      const account = accountById.get(summary.accountId);
+      const inboxExists = (folders.byAccount.get(summary.accountId) ?? []).some(
+        (candidate) => candidate.role === "inbox",
+      );
+      // The backend skips archive for `is_local_only` providers (POP3/local),
+      // and restore needs a real Inbox to move into.
+      const serverMailbox =
+        account !== undefined && account.provider !== "pop3" && account.provider !== "local";
+      const ownRole = folders.byId.get(summary.folderId)?.role;
+      // Never fall back to the unified view's role: a cross-account search can
+      // mix folders, so an unresolved folder is treated as a normal one. A
+      // real folder view may fall back to its own role while folders load.
+      return {
+        role: outbox ? "outbox" : ownRole ?? folder?.role ?? null,
+        isDraft: summary.isDraft,
+        isOutbox: outbox,
+        outboxState: outbox ? parseOutboxStatus(summary.preview).state : null,
+        seen: summary.seen,
+        flagged: summary.flagged,
+        isThread: summary.threadCount > 1,
+        canArchive: serverMailbox && inboxExists,
+        canRestore: serverMailbox && inboxExists,
+      };
+    },
+    [accountById, folder?.role, folders.byAccount, folders.byId],
+  );
+
+  /**
+   * Resolver inputs for a row, expanded to the conversation's members when the
+   * thread is already cached. Thread actions must be valid for every member
+   * (Gmail conversations can span folders); an uncached thread falls back to
+   * the row's own role, and the backend still decides per message.
+   */
+  const actionInputsFor = useCallback(
+    (summary: MessageSummary): MessageActionInput[] => {
+      if (summary.threadCount > 1) {
+        const members = queryClient.getQueryData<MessageSummary[]>(
+          queryKeys.thread(summary.accountId, summary.threadId),
+        );
+        if (members && members.length > 0) return members.map(actionInputFor);
+      }
+      return [actionInputFor(summary)];
+    },
+    [actionInputFor, queryClient],
+  );
+
+  const availabilityFor = useCallback(
+    (summaries: readonly MessageSummary[]): ActionAvailabilityMap =>
+      intersectActionAvailability(
+        summaries.flatMap(actionInputsFor).map(resolveMessageActions),
+      ),
+    [actionInputsFor],
+  );
+
+  // The bulk bar, its Move menu and the shortcuts all act on the same set.
+  const bulkTargets = selected.ids;
+  const bulkActions = useMemo(
+    () =>
+      resolveBulkActions(
+        bulkTargets.flatMap((id) => {
+          const summary = summaryById.get(id);
+          return summary ? actionInputsFor(summary) : [];
+        }),
+      ),
+    [actionInputsFor, bulkTargets, summaryById],
+  );
+  const targetAvailability = useMemo(
+    () =>
+      availabilityFor(
+        targets
+          .map((id) => summaryById.get(id))
+          .filter((summary): summary is MessageSummary => Boolean(summary)),
+      ),
+    [availabilityFor, summaryById, targets],
+  );
 
   const setActive = useCallback(
     (id: string | null) => {
@@ -551,44 +669,75 @@ export function MessageList() {
     async (requested: string[]): Promise<boolean> => {
       // The queued-message path below calls the API directly instead of going
       // through runAction, so guard here as well.
-      const ids = constrainToResultSet(requested, orderedIds);
+      let ids = constrainToResultSet(requested, orderedIds);
       if (ids.length === 0) return false;
       // Queued messages are not real rows: deleting one discards it from the
-      // outbox (and is never undoable).
-      if (ids.some(isOutboxMessageId)) {
+      // outbox (and is never undoable). Split them out first: a mixed input
+      // must never let the outbox's permanent discard swallow real messages.
+      const outboxIds = ids.filter(isOutboxMessageId);
+      const normalIds = ids.filter((id) => !isOutboxMessageId(id));
+      if (outboxIds.length > 0) {
         const ok = await confirm({
           title: tt("mail.outbox.deleteTitle"),
           message:
-            ids.length > 1
-              ? tt("mail.outbox.deleteMessageMany", { count: ids.length })
+            outboxIds.length > 1
+              ? tt("mail.outbox.deleteMessageMany", { count: outboxIds.length })
               : tt("mail.outbox.deleteMessage"),
           confirmLabel: tt("mail.action.delete"),
           danger: true,
         });
         if (!ok) return false;
         try {
-          for (const id of ids) {
+          for (const id of outboxIds) {
             await messagesApi.act([id], { kind: "delete", permanent: true });
           }
-          dispatchSelection({ type: "remove", ids });
-          if (messageId && ids.includes(messageId)) setActive(null);
+          dispatchSelection({ type: "remove", ids: outboxIds });
+          if (messageId && outboxIds.includes(messageId)) setActive(null);
           toast.success(tt("mail.outbox.deleted"));
           invalidateOutbox();
-          return true;
         } catch (error) {
           toast.error(tt("mail.outbox.deleteFailed"), errorText(error));
           return false;
         }
+        // Real messages continue through the normal (non-permanent-unless-
+        // already-in-Trash) path below.
+        if (normalIds.length === 0) return true;
+        ids = normalIds;
       }
       // Decide per message, from each message's OWN folder: a global search can
       // mix Trash rows with Inbox rows, so the sidebar's folder says nothing
-      // about what a given id will become. The backend reaches the same verdict
-      // independently, which is what makes the confirmation honest.
+      // about what a given id will become. A collapsed conversation expands to
+      // its members too, when the thread is cached: a thread must never be
+      // described as permanent while one member would only move to Trash. The
+      // backend reaches the same verdict independently, which is what makes the
+      // confirmation honest.
+      const planTargets: MessageSummary[] = [];
+      for (const id of ids) {
+        const summary = summaryById.get(id);
+        if (!summary) continue;
+        if (summary.threadCount > 1) {
+          const members = queryClient.getQueryData<MessageSummary[]>(
+            queryKeys.thread(summary.accountId, summary.threadId),
+          );
+          if (members && members.length > 0) {
+            planTargets.push(...members);
+            continue;
+          }
+        }
+        planTargets.push(summary);
+      }
       const plan = deletePlan(
-        ids.map((id) => summaryById.get(id)).filter(Boolean) as MessageSummary[],
+        planTargets,
         (id) => folders.byId.get(id)?.role,
       );
-      const permanent = plan.move === 0;
+      // A missing/empty plan must not be read as "everything is permanent":
+      // the backend normalises a non-permanent delete per message anyway.
+      const permanent = planTargets.length > 0 && plan.move === 0;
+      const single = ids.length === 1 ? summaryById.get(ids[0] ?? "") : undefined;
+      const singleDraft = Boolean(
+        single &&
+          (single.isDraft || folders.byId.get(single.folderId)?.role === "drafts"),
+      );
       // Deleting always asks first, with wording that matches what will happen.
       const confirmed = await confirm({
         title: permanent ? tt("mail.list.deletePermanentTitle") : tt("mail.list.deleteTitle"),
@@ -605,18 +754,26 @@ export function MessageList() {
                 : plan.move > 1
                   ? tt("mail.list.deleteMessageMany", { count: plan.move })
                   : tt("mail.list.deleteMessage"),
-        confirmLabel: tt("common.delete"),
+        confirmLabel: tt(
+          plan.move === 0
+            ? singleDraft
+              ? "mail.action.deleteDraft"
+              : "mail.action.deleteForever"
+            : "mail.action.delete",
+        ),
         danger: true,
       });
       if (!confirmed) return false;
       const removed = new Set(ids);
-      const next = nextAfterRemoval(orderedIds, removed, messageId);
+      // A mixed input may already have discarded the open outbox row above.
+      const current = messageId && outboxIds.includes(messageId) ? null : messageId;
+      const next = nextAfterRemoval(orderedIds, removed, current);
       const ok = await runAction(ids, { kind: "delete", permanent }, threadMetaFor(ids));
       if (!ok) return false;
       dispatchSelection({ type: "remove", ids });
       setActive(next);
       // The open message survives a removal elsewhere: leave the scroll alone.
-      if (next && next !== messageId) scrollToMessage(next, true);
+      if (next && next !== current) scrollToMessage(next, true);
       return true;
     },
     [
@@ -625,6 +782,7 @@ export function MessageList() {
       invalidateOutbox,
       messageId,
       orderedIds,
+      queryClient,
       runAction,
       scrollToMessage,
       setActive,
@@ -679,6 +837,71 @@ export function MessageList() {
       return true;
     },
     [messageId, orderedIds, runAction, scrollToMessage, setActive, threadMetaFor],
+  );
+
+  /**
+   * Restore = move each message back to its own account's Inbox. A unified
+   * selection can span accounts, so the ids are grouped per Inbox folder and
+   * sent as one move per account.
+   */
+  const restoreMessages = useCallback(
+    async (requested: string[]): Promise<boolean> => {
+      const ids = constrainToResultSet(requested, orderedIds);
+      if (ids.length === 0 || ids.some(isOutboxMessageId)) return false;
+      const groups = new Map<string, string[]>();
+      for (const id of ids) {
+        const summary = summaryById.get(id);
+        const inbox = summary
+          ? (folders.byAccount.get(summary.accountId) ?? []).find(
+              (folder) => folder.role === "inbox",
+            )
+          : undefined;
+        if (!inbox) return false;
+        const group = groups.get(inbox.id) ?? [];
+        group.push(id);
+        groups.set(inbox.id, group);
+      }
+      const restoredIds: string[] = [];
+      for (const [folderId, groupIds] of groups) {
+        const ok = await runAction(
+          groupIds,
+          { kind: "move", folderId },
+          threadMetaFor(groupIds),
+        );
+        if (!ok) {
+          // Never claim the whole selection left when only earlier accounts
+          // were restored: drop just the ids the backend actually accepted.
+          if (restoredIds.length > 0) {
+            const restored = new Set(restoredIds);
+            dispatchSelection({ type: "remove", ids: restoredIds });
+            const next = nextAfterRemoval(orderedIds, restored, messageId);
+            if (next && next !== messageId) {
+              setActive(next);
+              scrollToMessage(next, true);
+            }
+          }
+          return false;
+        }
+        restoredIds.push(...groupIds);
+      }
+      if (restoredIds.length === 0) return false;
+      const removed = new Set(ids);
+      const next = nextAfterRemoval(orderedIds, removed, messageId);
+      dispatchSelection({ type: "remove", ids });
+      setActive(next);
+      if (next && next !== messageId) scrollToMessage(next, true);
+      return true;
+    },
+    [
+      folders.byAccount,
+      messageId,
+      orderedIds,
+      runAction,
+      scrollToMessage,
+      setActive,
+      summaryById,
+      threadMetaFor,
+    ],
   );
 
   const markJunk = useCallback(
@@ -754,24 +977,27 @@ export function MessageList() {
     [invalidateOutbox, messageId, setActive, tt],
   );
 
-  // Swipe actions are fixed (see SwipeRow: touch/pen only): right = archive,
-  // left = delete. They no longer depend on the row or on a setting.
-  const swipeArchive = useMemo<SwipeActionDescriptor>(
-    () => ({
-      action: "archive",
-      label: tt("mail.action.archive"),
-      icon: <Archive16Regular />,
-      tone: "accent",
-    }),
-    [tt],
-  );
-  const swipeDelete = useMemo<SwipeActionDescriptor>(
-    () => ({
-      action: "delete",
-      label: tt("mail.action.delete"),
-      icon: <Delete16Regular />,
-      tone: "danger",
-    }),
+  // Swipe actions follow each row's own folder role (SwipeRow: touch/pen
+  // only). A Trash/Junk row offers restore on the right and nothing
+  // irreversible on the left; Drafts and the outbox only discard.
+  const swipeDescriptor = useCallback(
+    (action: SwipeActionAvailability | null): SwipeActionDescriptor | null => {
+      if (!action) return null;
+      const icon =
+        action.kind === "delete" ? (
+          <Delete16Regular />
+        ) : action.kind === "restore" ? (
+          <MailInbox16Regular />
+        ) : (
+          <Archive16Regular />
+        );
+      return {
+        action: action.kind,
+        label: tt(action.labelKey),
+        icon,
+        tone: action.tone,
+      };
+    },
     [tt],
   );
 
@@ -866,20 +1092,40 @@ export function MessageList() {
           }
           break;
         case "delete":
-          void deleteMessages(targets);
+          // Every shortcut goes through the resolver; a key that does not
+          // apply to the current row is a silent no-op instead of an action
+          // the user cannot see.
+          if (targets.length > 0 && targetAvailability.delete.visible) {
+            void deleteMessages(targets);
+          }
           break;
         case "archive":
-          void archiveMessages(targets);
+          if (targets.length > 0 && targetAvailability.archive.visible) {
+            void archiveMessages(targets);
+          }
           break;
         case "markRead":
-          setSeen(targets, true);
+          if (
+            targets.length > 0 &&
+            targetAvailability.read.visible &&
+            targets.some((id) => !summaryById.get(id)?.seen)
+          ) {
+            void setSeen(targets, true);
+          }
           break;
         case "markUnread":
-          setSeen(targets, false);
+          if (
+            targets.length > 0 &&
+            targetAvailability.read.visible &&
+            targets.some((id) => summaryById.get(id)?.seen)
+          ) {
+            void setSeen(targets, false);
+          }
           break;
         case "toggleFlag": {
-          const first = targets.map((id) => summaryById.get(id)).find(Boolean);
-          setFlagged(targets, !(first?.flagged ?? false));
+          if (targets.length === 0 || !targetAvailability.flag.visible) break;
+          const allFlagged = targets.every((id) => summaryById.get(id)?.flagged);
+          void setFlagged(targets, !allFlagged);
           break;
         }
         case "selectAll":
@@ -913,6 +1159,7 @@ export function MessageList() {
     setSeen,
     summaryById,
     summaries,
+    targetAvailability,
     targets,
   ]);
 
@@ -981,30 +1228,25 @@ export function MessageList() {
   }, [syncAccountIds, syncBusy, tt]);
 
   const moveMenuEntries = useMemo<MenuEntry[]>(() => {
-    const targetAccounts = new Set(
-      targets
-        .map((id) => summaryById.get(id)?.accountId)
-        .filter((id): id is string => Boolean(id)),
-    );
-    if (targetAccounts.size !== 1) return [];
-    const accountId = Array.from(targetAccounts)[0];
-    const entries: MenuEntry[] = [];
-    const seenAccounts = new Set<string>();
-    for (const choice of folderChoices) {
-      if (choice.account.id !== accountId) continue;
-      if (!seenAccounts.has(choice.account.id)) {
-        seenAccounts.add(choice.account.id);
-        entries.push({ type: "header", id: `h-${choice.account.id}`, label: choice.account.displayName });
-      }
-      entries.push({
-        id: `move-${choice.folder.id}`,
-        label: `${" ".repeat(choice.depth * 2)}${choice.folder.name || tt(folderRoleKey(choice.folder.role))}`,
-        icon: <Archive16Regular />,
-        onSelect: () => void runBulk(() => moveMessages(targets, choice.folder.id)),
-      });
-    }
-    return entries;
-  }, [folderChoices, moveMessages, runBulk, summaryById, targets, tt]);
+    if (!bulkActions.move.visible) return [];
+    const summaries = bulkTargets
+      .map((id) => summaryById.get(id))
+      .filter((summary): summary is MessageSummary => Boolean(summary));
+    return moveTargetsFor(folderChoices, summaries).map((choice) => ({
+      id: `move-${choice.folder.id}`,
+      label: `${" ".repeat(choice.depth * 2)}${choice.folder.name || tt(folderRoleKey(choice.folder.role))}`,
+      icon: <Archive16Regular />,
+      onSelect: () => void runBulk(() => moveMessages(bulkTargets, choice.folder.id)),
+    }));
+  }, [
+    bulkActions.move.visible,
+    bulkTargets,
+    folderChoices,
+    moveMessages,
+    runBulk,
+    summaryById,
+    tt,
+  ]);
 
   const contextTargets = useMemo(() => {
     if (!contextMenu) return [];
@@ -1016,29 +1258,40 @@ export function MessageList() {
   const contextMenuItems = useMemo<MenuEntry[]>(() => {
     const summary = contextMenu?.summary;
     if (!summary) return [];
+    const contextSummaries = contextTargets
+      .map((id) => summaryById.get(id))
+      .filter((item): item is MessageSummary => Boolean(item));
+    // Fall back to the clicked row if the list was refetched under the menu.
+    const availability = availabilityFor(
+      contextSummaries.length > 0 ? contextSummaries : [summary],
+    );
     const items: MenuEntry[] = [];
     if (isOutboxMessageId(summary.id)) {
-      return [
-        {
+      if (availability.retry.visible) {
+        items.push({
           id: "outbox-retry",
           label: tt("mail.outbox.retry"),
           icon: <ArrowSync16Regular />,
           onSelect: () => void retryOutbox(summary.id),
-        },
-        {
+        });
+      }
+      if (availability.cancel.visible) {
+        items.push({
           id: "outbox-cancel",
           label: tt("mail.outbox.cancel"),
           icon: <DocumentEdit16Regular />,
           onSelect: () => void cancelOutbox(summary),
-        },
-        { type: "separator" },
-        {
-          id: "outbox-delete",
-          label: tt("mail.action.delete"),
-          icon: <Delete16Regular />,
-          danger: true,
-          onSelect: () => void deleteOutbox(summary),
-        },
+        });
+      }
+      items.push({ type: "separator" });
+      items.push({
+        id: "outbox-delete",
+        label: tt(availability.delete.labelKey),
+        icon: <Delete16Regular />,
+        danger: true,
+        onSelect: () => void deleteOutbox(summary),
+      });
+      items.push(
         { type: "separator" },
         {
           id: "open-window",
@@ -1052,12 +1305,13 @@ export function MessageList() {
           icon: <Print16Regular />,
           onSelect: () => openMessageWindow(summary.id, summary.subject, true),
         },
-      ];
+      );
+      return items;
     }
-    if (summary.isDraft) {
+    if (availability.editDraft.visible) {
       items.push({
         id: "open-draft",
-        label: tt("mail.action.openDraft"),
+        label: tt("mail.action.editDraft"),
         icon: <DocumentEdit16Regular />,
         onSelect: () => void compose.openDraft(summary.id),
       });
@@ -1070,80 +1324,108 @@ export function MessageList() {
         });
       }
     } else {
-      items.push(
-        {
+      if (availability.reply.visible) {
+        items.push({
           id: "reply",
           label: tt("mail.action.reply"),
           icon: <ArrowReply16Regular />,
           shortcut: "Mod+R",
           onSelect: () => reply(summary, "reply"),
-        },
-        {
+        });
+      }
+      if (availability.replyAll.visible) {
+        items.push({
           id: "reply-all",
           label: tt("mail.action.replyAll"),
           icon: <ArrowReplyAll16Regular />,
           shortcut: "Mod+Shift+R",
           onSelect: () => reply(summary, "replyAll"),
-        },
-        {
+        });
+      }
+      if (availability.forward.visible) {
+        items.push({
           id: "forward",
           label: tt("mail.action.forward"),
           icon: <ArrowForward16Regular />,
           shortcut: "Mod+F",
           onSelect: () => reply(summary, "forward"),
-        },
-      );
+        });
+      }
     }
-    items.push(
-      { type: "separator" },
-      {
+    if (availability.read.visible || availability.flag.visible) {
+      items.push({ type: "separator" });
+    }
+    if (availability.read.visible) {
+      items.push({
         id: "mark-read",
-        label: summary.seen ? tt("mail.action.markUnread") : tt("mail.action.markRead"),
-        icon: summary.seen ? <MailUnread16Regular /> : <MailRead16Regular />,
-        onSelect: () => setSeen(contextTargets, !summary.seen),
-      },
-      {
+        label: tt(availability.read.labelKey),
+        icon:
+          availability.read.value === false ? <MailUnread16Regular /> : <MailRead16Regular />,
+        onSelect: () => setSeen(contextTargets, availability.read.value ?? true),
+      });
+    }
+    if (availability.flag.visible) {
+      items.push({
         id: "flag",
-        label: summary.flagged ? tt("mail.action.unflag") : tt("mail.action.flag"),
+        label: tt(availability.flag.labelKey),
         icon: <Flag16Regular />,
-        checked: summary.flagged,
-        onSelect: () => setFlagged(contextTargets, !summary.flagged),
-      },
-    );
-    if (folderChoices.length > 0) {
+        checked: availability.flag.value === false,
+        onSelect: () => setFlagged(contextTargets, availability.flag.value ?? true),
+      });
+    }
+    const moveChoices = availability.move.visible
+      ? moveTargetsFor(
+          folderChoices,
+          contextSummaries.length > 0 ? contextSummaries : [summary],
+        )
+      : [];
+    if (moveChoices.length > 0) {
       items.push({
         id: "move",
         label: tt("mail.action.move"),
         icon: <ArrowMove20Regular />,
-        submenu: folderChoices.map((choice) => ({
+        submenu: moveChoices.map((choice) => ({
           id: `ctx-move-${choice.folder.id}`,
-          label: `${" ".repeat(choice.depth * 2)}${choice.folder.name || tt(folderRoleKey(choice.folder.role))}`,
+          label: `${" ".repeat(choice.depth * 2)}${choice.folder.name || tt(folderRoleKey(choice.folder.role))}`,
           onSelect: () => void moveMessages(contextTargets, choice.folder.id),
         })),
       });
     }
-    items.push(
-      {
+    if (availability.archive.visible) {
+      items.push({
         id: "archive",
         label: tt("mail.action.archive"),
         icon: <Archive16Regular />,
         shortcut: "Backspace",
         onSelect: () => void archiveMessages(contextTargets),
-      },
-      {
-        id: "delete",
-        label: summary.isDraft ? tt("mail.action.deleteDraft") : tt("mail.action.delete"),
-        icon: <Delete16Regular />,
-        danger: true,
-        shortcut: "Del",
-        onSelect: () => void deleteMessages(contextTargets),
-      },
-      {
+      });
+    }
+    if (availability.restore.visible) {
+      items.push({
+        id: "restore",
+        label: tt("mail.action.moveToInbox"),
+        icon: <MailInbox16Regular />,
+        onSelect: () => void restoreMessages(contextTargets),
+      });
+    }
+    items.push({
+      id: "delete",
+      label: tt(availability.delete.labelKey),
+      icon: <Delete16Regular />,
+      danger: true,
+      shortcut: "Del",
+      onSelect: () => void deleteMessages(contextTargets),
+    });
+    // A mixed spam/not-spam selection has no single meaning for the action.
+    if (availability.junk.visible && availability.junk.value !== undefined) {
+      items.push({
         id: "junk",
-        label: tt("mail.action.markJunk"),
+        label: tt(availability.junk.labelKey),
         icon: <Flag16Regular />,
-        onSelect: () => void markJunk(contextTargets, true),
-      },
+        onSelect: () => void markJunk(contextTargets, availability.junk.value ?? true),
+      });
+    }
+    items.push(
       { type: "separator" },
       {
         id: "create-task",
@@ -1173,6 +1455,7 @@ export function MessageList() {
     return items;
   }, [
     archiveMessages,
+    availabilityFor,
     cancelOutbox,
     compose,
     contextMenu,
@@ -1185,10 +1468,12 @@ export function MessageList() {
     markJunk,
     moveMessages,
     reply,
+    restoreMessages,
     retryOutbox,
     saveAsEml,
     setFlagged,
     setSeen,
+    summaryById,
     tt,
   ]);
 
@@ -1200,71 +1485,87 @@ export function MessageList() {
         icon: JSX.Element;
         run: () => void;
       }> = [];
+      const availability = availabilityFor([summary]);
       if (isOutboxMessageId(summary.id)) {
-        return [
-          {
+        if (availability.retry.visible) {
+          actions.push({
             key: "outbox-retry",
             label: tt("mail.outbox.retry"),
             icon: <ArrowSync16Regular />,
             run: () => void retryOutbox(summary.id),
-          },
-          {
+          });
+        }
+        if (availability.cancel.visible) {
+          actions.push({
             key: "outbox-cancel",
             label: tt("mail.outbox.cancel"),
             icon: <DocumentEdit16Regular />,
             run: () => void cancelOutbox(summary),
-          },
-          {
-            key: "outbox-delete",
-            label: tt("mail.action.delete"),
-            icon: <Delete16Regular />,
-            run: () => void deleteOutbox(summary),
-          },
-        ];
+          });
+        }
+        actions.push({
+          key: "outbox-delete",
+          label: tt(availability.delete.labelKey),
+          icon: <Delete16Regular />,
+          run: () => void deleteOutbox(summary),
+        });
+        return actions;
       }
-      actions.push(
-        {
+      if (availability.archive.visible) {
+        actions.push({
           key: "archive",
           label: tt("mail.action.archive"),
           icon: <Archive16Regular />,
           run: () => void archiveMessages([summary.id]),
-        },
-        {
-          key: "delete",
-          label: tt("mail.action.delete"),
-          icon: <Delete16Regular />,
-          run: () => void deleteMessages([summary.id]),
-        },
-        {
+        });
+      }
+      if (availability.restore.visible) {
+        actions.push({
+          key: "restore",
+          label: tt("mail.action.moveToInbox"),
+          icon: <MailInbox16Regular />,
+          run: () => void restoreMessages([summary.id]),
+        });
+      }
+      actions.push({
+        key: "delete",
+        label: tt(availability.delete.labelKey),
+        icon: <Delete16Regular />,
+        run: () => void deleteMessages([summary.id]),
+      });
+      if (availability.flag.visible) {
+        actions.push({
           key: "flag",
-          label: summary.flagged ? tt("mail.action.unflag") : tt("mail.action.flag"),
+          label: tt(availability.flag.labelKey),
           icon: <Flag16Regular />,
-          run: () => setFlagged([summary.id], !summary.flagged),
-        },
-      );
+          run: () => setFlagged([summary.id], availability.flag.value ?? true),
+        });
+      }
       return actions;
     },
     [
       archiveMessages,
+      availabilityFor,
       cancelOutbox,
       deleteMessages,
       deleteOutbox,
+      restoreMessages,
       retryOutbox,
       setFlagged,
-      setSeen,
       tt,
     ],
   );
 
   const hoverMenuEntries = useMemo<MenuEntry[]>(() => {
     if (!hoverMenu) return [];
-    return folderChoices.map((choice) => ({
+    if (!availabilityFor([hoverMenu.summary]).move.visible) return [];
+    return moveTargetsFor(folderChoices, [hoverMenu.summary]).map((choice) => ({
       id: `hover-move-${choice.folder.id}`,
-      label: `${" ".repeat(choice.depth * 2)}${choice.folder.name || tt(folderRoleKey(choice.folder.role))}`,
+      label: `${" ".repeat(choice.depth * 2)}${choice.folder.name || tt(folderRoleKey(choice.folder.role))}`,
       icon: <Archive16Regular />,
       onSelect: () => void moveMessages([hoverMenu.summary.id], choice.folder.id),
     }));
-  }, [folderChoices, hoverMenu, moveMessages, tt]);
+  }, [availabilityFor, folderChoices, hoverMenu, moveMessages, tt]);
 
   const clearSearch = useCallback(() => {
     setSearchInput("");
@@ -1555,43 +1856,67 @@ export function MessageList() {
               </Tooltip>
             }
           >
-            <IconButton
-              icon={<Archive16Regular />}
-              label={tt("mail.action.archive")}
-              size="small"
-              onClick={() => void runBulk(() => archiveMessages(selected.ids))}
-            />
+            {bulkActions.archive.visible ? (
+              <IconButton
+                icon={<Archive16Regular />}
+                label={tt("mail.action.archive")}
+                size="small"
+                disabled={bulkActions.archive.disabled}
+                onClick={() => void runBulk(() => archiveMessages(bulkTargets))}
+              />
+            ) : null}
+            {bulkActions.restore.visible ? (
+              <IconButton
+                icon={<MailInbox16Regular />}
+                label={tt("mail.action.moveToInbox")}
+                size="small"
+                disabled={bulkActions.restore.disabled}
+                onClick={() => void runBulk(() => restoreMessages(bulkTargets))}
+              />
+            ) : null}
             <IconButton
               icon={<Delete16Regular />}
-              label={tt("mail.action.delete")}
+              label={tt(bulkActions.delete.labelKey)}
               size="small"
-              onClick={() => void runBulk(() => deleteMessages(selected.ids))}
+              disabled={bulkActions.delete.disabled}
+              onClick={() => void runBulk(() => deleteMessages(bulkTargets))}
             />
-            <IconButton
-              icon={<MailRead16Regular />}
-              label={tt("mail.action.markRead")}
-              size="small"
-              onClick={() => void runBulk(() => setSeen(selected.ids, true))}
-            />
-            <IconButton
-              icon={<MailUnread16Regular />}
-              label={tt("mail.action.markUnread")}
-              size="small"
-              onClick={() => void runBulk(() => setSeen(selected.ids, false))}
-            />
-            <IconButton
-              icon={<Flag16Regular />}
-              label={tt("mail.action.flag")}
-              size="small"
-              onClick={() => void runBulk(() => setFlagged(selected.ids, true))}
-            />
+            {bulkActions.markRead.visible ? (
+              <IconButton
+                icon={<MailRead16Regular />}
+                label={tt("mail.action.markRead")}
+                size="small"
+                disabled={bulkActions.markRead.disabled}
+                onClick={() => void runBulk(() => setSeen(bulkTargets, true))}
+              />
+            ) : null}
+            {bulkActions.markUnread.visible ? (
+              <IconButton
+                icon={<MailUnread16Regular />}
+                label={tt("mail.action.markUnread")}
+                size="small"
+                disabled={bulkActions.markUnread.disabled}
+                onClick={() => void runBulk(() => setSeen(bulkTargets, false))}
+              />
+            ) : null}
+            {bulkActions.flag.visible ? (
+              <IconButton
+                icon={<Flag16Regular />}
+                label={tt(bulkActions.flag.labelKey)}
+                size="small"
+                disabled={bulkActions.flag.disabled}
+                onClick={() =>
+                  void runBulk(() => setFlagged(bulkTargets, bulkActions.flag.value ?? true))
+                }
+              />
+            ) : null}
             <MenuButton
               label={tt("mail.action.move")}
               icon={<ArrowMove20Regular />}
               items={moveMenuEntries}
               appearance="subtle"
               size="small"
-              disabled={moveMenuEntries.length === 0}
+              disabled={bulkActions.move.disabled || moveMenuEntries.length === 0}
             />
           </BulkBar>
         )}
@@ -1656,7 +1981,13 @@ export function MessageList() {
               const hoverActions = hoverActionButtons(summary);
               const outboxItem = isOutboxMessageId(summary.id);
               const outboxStatus = outboxItem ? parseOutboxStatus(summary.preview) : null;
-              const handleSwipe = (action: HoverAction) => {
+              const unread = unreadIndicator({
+                role: listRole,
+                summary,
+                isOutbox: outboxItem,
+              });
+              const swipe = resolveSwipeActions(actionInputFor(summary));
+              const handleSwipe = (action: SwipeAction) => {
                 if (outboxItem) {
                   // Only discard makes sense for a queued message.
                   if (action === "delete") void deleteOutbox(summary);
@@ -1664,7 +1995,12 @@ export function MessageList() {
                 }
                 switch (action) {
                   case "archive":
-                    void archiveMessages([summary.id]);
+                    if (availabilityFor([summary]).archive.visible) {
+                      void archiveMessages([summary.id]);
+                    }
+                    break;
+                  case "restore":
+                    void restoreMessages([summary.id]);
                     break;
                   case "delete":
                     void deleteMessages([summary.id]);
@@ -1682,8 +2018,8 @@ export function MessageList() {
               return (
                 <div className={styles.messageRowWrap}>
                   <SwipeableRow
-                    swipeLeft={swipeDelete}
-                    swipeRight={swipeArchive}
+                    swipeLeft={swipeDescriptor(swipe.left)}
+                    swipeRight={swipeDescriptor(swipe.right)}
                     onAction={handleSwipe}
                     disabled={selectionMode}
                   >
@@ -1693,7 +2029,7 @@ export function MessageList() {
                       styles.messageRow,
                       isSelected ? styles.messageRowSelected : "",
                       isCurrent ? styles.messageRowCurrent : "",
-                      !summary.seen ? styles.messageRowUnread : "",
+                      unread.unread ? styles.messageRowUnread : "",
                       outboxItem ? styles.messageRowOutbox : "",
                       outboxStatus?.state === "failed" ? styles.messageRowOutboxFailed : "",
                       hoverActions.length > 0 ? styles.messageRowHasActions : "",
@@ -1742,14 +2078,28 @@ export function MessageList() {
                           onChange={() => dispatchSelection({ type: "toggle", id: summary.id })}
                           aria-label={tt("mail.list.selectMessage", { subject: summary.subject || tt("mail.list.noSubject") })}
                         />
+                        {unread.dot ? (
+                          <>
+                            <span className={styles.unreadBadge} aria-hidden="true" />
+                            <span className="sr-only">{tt("mail.list.unread")}</span>
+                          </>
+                        ) : null}
                       </span>
                     ) : (
-                      <Avatar
-                        className={styles.rowAvatar}
-                        name={summary.from?.name}
-                        email={summary.from?.email}
-                        size={32}
-                      />
+                      <span className={styles.rowAvatarWrap}>
+                        <Avatar
+                          className={styles.rowAvatar}
+                          name={summary.from?.name}
+                          email={summary.from?.email}
+                          size={32}
+                        />
+                        {unread.dot ? (
+                          <>
+                            <span className={styles.unreadBadge} aria-hidden="true" />
+                            <span className="sr-only">{tt("mail.list.unread")}</span>
+                          </>
+                        ) : null}
+                      </span>
                     )}
 
                     <div className={styles.rowBody}>

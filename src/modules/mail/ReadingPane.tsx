@@ -15,14 +15,17 @@ import {
   ArrowMove24Regular,
   ArrowReply24Regular,
   ArrowReplyAll24Regular,
+  ArrowSync24Regular,
   Attach16Regular,
   BookOpen24Regular,
   DarkTheme24Regular,
   Code24Regular,
   Delete24Regular,
   DocumentEdit16Regular,
+  DocumentEdit24Regular,
   Flag24Regular,
   Mail16Regular,
+  MailInbox24Regular,
   MailUnread16Regular,
   MoreHorizontal20Regular,
   Open16Regular,
@@ -48,6 +51,7 @@ import {
   folders as foldersApi,
   isIpcError,
   messages as messagesApi,
+  outbox as outboxApi,
 } from "@/ipc/api";
 import type {
   Account,
@@ -68,17 +72,14 @@ import { t, useT } from "@/lib/i18n";
 import { queryKeys } from "@/lib/queryKeys";
 import { useShellStore } from "@/lib/store";
 import { useIsDarkTheme } from "@/lib/useSettings";
-import {
-  isPermanentDelete,
-  messageActionToast,
-  useMessageActions,
-} from "./actions";
+import { messageActionToast, useMessageActions } from "./actions";
+import { resolveMessageActions, type MessageActionInput } from "./actionAvailability";
 import { onMailCommand } from "./commands";
 import { openTaskFromMessage } from "./taskDialog";
 import { useMailCompose } from "./composeIntegration";
 import { safeFilename, parseUnifiedFolderId } from "./logic";
 import { useConversationView } from "./conversationPrefs";
-import { isOutboxMessageId } from "./outbox";
+import { isOutboxMessageId, outboxItemId, parseOutboxStatus } from "./outbox";
 import {
   buildArticle,
   readReadingView,
@@ -583,6 +584,40 @@ function MessageCard({
     staleTime: 30_000,
   });
 
+  // The toolbar follows the message's own folder role, not the folder the
+  // list happens to show. POP3/local accounts skip archive in the backend and
+  // have no server inbox to restore into.
+  const availability = useMemo(() => {
+    const inboxExists = (folderChoicesQuery.data ?? []).some(
+      (folder) => folder.role === "inbox",
+    );
+    const serverMailbox =
+      account != null && account.provider !== "pop3" && account.provider !== "local";
+    const input: MessageActionInput = {
+      role: isOutbox ? "outbox" : folderRole,
+      isDraft: summary.isDraft,
+      isOutbox,
+      outboxState: isOutbox ? parseOutboxStatus(summary.preview).state : null,
+      seen: summary.seen,
+      flagged: summary.flagged,
+      isThread: thread || summary.threadCount > 1,
+      canArchive: serverMailbox && inboxExists,
+      canRestore: serverMailbox && inboxExists,
+    };
+    return resolveMessageActions(input);
+  }, [
+    account,
+    folderChoicesQuery.data,
+    folderRole,
+    isOutbox,
+    summary.flagged,
+    summary.isDraft,
+    summary.preview,
+    summary.seen,
+    summary.threadCount,
+    thread,
+  ]);
+
   useEffect(() => {
     seenTrueRef.current = false;
   }, [summary.id]);
@@ -614,18 +649,14 @@ function MessageCard({
 
   const reply = useCallback(
     (mode: ReplyMode) => {
-      if (isOutbox) return;
-      if (summary.isDraft) {
-        void compose.openDraft(summary.id);
-        return;
-      }
+      if (isOutbox || !availability.reply.visible) return;
       void compose.replyInline(summary.id, mode);
     },
-    [compose, isOutbox, summary.id, summary.isDraft],
+    [availability.reply.visible, compose, isOutbox, summary.id],
   );
 
   const archive = useCallback(async () => {
-    if (isOutbox) return;
+    if (isOutbox || !availability.archive.visible) return;
     setBusyAction("archive");
     try {
       const outcome = await apply({ ids: [summary.id], action: { kind: "archive" } });
@@ -637,18 +668,58 @@ function MessageCard({
     } finally {
       setBusyAction(null);
     }
-  }, [apply, clearSelection, isOutbox, onRemoved, standalone, summary.id]);
+  }, [
+    apply,
+    availability.archive.visible,
+    clearSelection,
+    isOutbox,
+    onRemoved,
+    standalone,
+    summary.id,
+  ]);
+
+  /** Move this message back into its account's Inbox. */
+  const restore = useCallback(async () => {
+    if (isOutbox || !availability.restore.visible) return;
+    const inbox = (folderChoicesQuery.data ?? []).find(
+      (folder) => folder.role === "inbox",
+    );
+    if (!inbox) return;
+    setBusyAction("restore");
+    try {
+      const outcome = await apply({
+        ids: [summary.id],
+        action: { kind: "move", folderId: inbox.id },
+      });
+      messageActionToast({ kind: "move", folderId: inbox.id }, 1, outcome.undoId);
+      if (standalone) onRemoved?.();
+      else clearSelection();
+    } catch {
+      // toast shown by the mutation
+    } finally {
+      setBusyAction(null);
+    }
+  }, [
+    apply,
+    availability.restore.visible,
+    clearSelection,
+    folderChoicesQuery.data,
+    isOutbox,
+    onRemoved,
+    standalone,
+    summary.id,
+  ]);
 
   const remove = useCallback(async () => {
-    // A draft is always gone for good: moving it to Trash would leave
-    // is_draft set and keep inflating the Drafts count.
-    const permanent = summary.isDraft || isPermanentDelete(folderRole);
+    // The resolver already knows which folders (and drafts) are erased rather
+    // than moved to Trash; never escalate a normal message.
+    const permanent = availability.delete.permanent ?? false;
     const ok = await confirm({
       title: permanent ? tt("mail.reader.deletePermanentTitle") : tt("mail.reader.deleteTitle"),
       message: permanent
         ? tt("mail.reader.deletePermanentMessage")
         : tt("mail.reader.deleteMessage"),
-      confirmLabel: tt("common.delete"),
+      confirmLabel: tt(availability.delete.labelKey),
       danger: true,
     });
     if (!ok) return;
@@ -665,11 +736,11 @@ function MessageCard({
     }
   }, [
     apply,
+    availability.delete.labelKey,
+    availability.delete.permanent,
     clearSelection,
-    folderRole,
     standalone,
     summary.id,
-    summary.isDraft,
     tt,
   ]);
 
@@ -698,8 +769,59 @@ function MessageCard({
     }
   }, [clearSelection, onRemoved, queryClient, standalone, summary.id, tt]);
 
+  const retryOutbox = useCallback(async () => {
+    const itemId = outboxItemId(summary.id);
+    if (!itemId || !availability.retry.visible) return;
+    setBusyAction("retry");
+    try {
+      await outboxApi.retry(itemId);
+      toast.success(tt("mail.outbox.retried"));
+      void queryClient.invalidateQueries({ queryKey: ["messages"] });
+      void queryClient.invalidateQueries({ queryKey: ["folders"] });
+      void queryClient.invalidateQueries({ queryKey: ["unifiedCounts"] });
+    } catch (error) {
+      toast.error(tt("mail.outbox.retryFailed"), errorText(error));
+    } finally {
+      setBusyAction(null);
+    }
+  }, [
+    availability.retry.visible,
+    queryClient,
+    summary.id,
+    tt,
+  ]);
+
+  const cancelOutbox = useCallback(async () => {
+    const itemId = outboxItemId(summary.id);
+    if (!itemId || !availability.cancel.visible) return;
+    setBusyAction("cancel");
+    try {
+      const draft = await outboxApi.cancel(itemId);
+      compose.openDraftData(draft);
+      toast.success(tt("mail.outbox.cancelled"));
+      void queryClient.invalidateQueries({ queryKey: ["messages"] });
+      void queryClient.invalidateQueries({ queryKey: ["folders"] });
+      void queryClient.invalidateQueries({ queryKey: ["unifiedCounts"] });
+      if (standalone) onRemoved?.();
+      else clearSelection();
+    } catch (error) {
+      toast.error(tt("mail.outbox.cancelFailed"), errorText(error));
+    } finally {
+      setBusyAction(null);
+    }
+  }, [
+    availability.cancel.visible,
+    clearSelection,
+    compose,
+    onRemoved,
+    queryClient,
+    standalone,
+    summary.id,
+    tt,
+  ]);
+
   const toggleFlag = useCallback(async () => {
-    if (isOutbox) return;
+    if (isOutbox || !availability.flag.visible) return;
     try {
       await apply({
         ids: [summary.id],
@@ -708,7 +830,7 @@ function MessageCard({
     } catch {
       // toast shown by the mutation
     }
-  }, [apply, isOutbox, summary.flagged, summary.id]);
+  }, [apply, availability.flag.visible, isOutbox, summary.flagged, summary.id]);
 
   const toggleReadingView = useCallback(() => {
     setReadingView((previous) => {
@@ -719,13 +841,13 @@ function MessageCard({
   }, [detail.summary.id]);
 
   const markUnread = useCallback(async () => {
-    if (isOutbox) return;
+    if (isOutbox || !availability.read.visible) return;
     try {
       await apply({ ids: [summary.id], action: { kind: "setSeen", value: false } });
     } catch {
       // toast shown by the mutation
     }
-  }, [apply, isOutbox, summary.id]);
+  }, [apply, availability.read.visible, isOutbox, summary.id]);
 
   const createTask = useCallback(() => {
     openTaskFromMessage(summary);
@@ -886,6 +1008,7 @@ function MessageCard({
   }, [accounts, folderChoicesQuery.data]);
 
   const moveEntries = useMemo<MenuEntry[]>(() => {
+    if (!availability.move.visible) return [];
     const entries: MenuEntry[] = [];
     for (const choice of folderChoices) {
       if (choice.folder.id === summary.folderId) continue;
@@ -910,11 +1033,20 @@ function MessageCard({
       });
     }
     return entries;
-  }, [apply, clearSelection, folderChoices, onRemoved, standalone, summary.folderId, summary.id]);
+  }, [
+    apply,
+    availability.move.visible,
+    clearSelection,
+    folderChoices,
+    onRemoved,
+    standalone,
+    summary.folderId,
+    summary.id,
+  ]);
 
   const moreEntries = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [];
-    if (!external) {
+    if (!external && availability.read.visible) {
       entries.push({
         id: "mark-unread",
         label: tt("mail.action.markUnread"),
@@ -964,7 +1096,19 @@ function MessageCard({
       });
     }
     return entries;
-  }, [createTask, detail.listUnsubscribe, external, markUnread, printMessage, saveAs, summary.id, summary.subject, tt, unsubscribe]);
+  }, [
+    availability.read.visible,
+    createTask,
+    detail.listUnsubscribe,
+    external,
+    markUnread,
+    printMessage,
+    saveAs,
+    summary.id,
+    summary.subject,
+    tt,
+    unsubscribe,
+  ]);
 
   const outboxMoreEntries = useMemo<MenuEntry[]>(
     () => [
@@ -1099,6 +1243,22 @@ function MessageCard({
 
       {isOutbox ? (
         <div className={styles.messageToolbar} role="toolbar" aria-label={tt("mail.reader.toolbar")}>
+          {availability.retry.visible ? (
+            <IconButton
+              icon={busyAction === "retry" ? <Spinner size="tiny" /> : <ArrowSync24Regular />}
+              label={tt("mail.outbox.retry")}
+              onClick={() => void retryOutbox()}
+              disabled={busyAction !== null}
+            />
+          ) : null}
+          {availability.cancel.visible ? (
+            <IconButton
+              icon={busyAction === "cancel" ? <Spinner size="tiny" /> : <DocumentEdit24Regular />}
+              label={tt("mail.outbox.cancel")}
+              onClick={() => void cancelOutbox()}
+              disabled={busyAction !== null}
+            />
+          ) : null}
           <IconButton
             icon={busyAction === "delete" ? <Spinner size="tiny" /> : <Delete24Regular />}
             label={tt("mail.outbox.discard")}
@@ -1116,47 +1276,67 @@ function MessageCard({
         </div>
       ) : !external ? (
         <div className={styles.messageToolbar} role="toolbar" aria-label={tt("mail.reader.toolbar")}>
-          <IconButton
-            icon={<ArrowReply24Regular />}
-            label={tt("mail.action.reply")}
-            onClick={() => reply("reply")}
-          />
-          <IconButton
-            icon={<ArrowReplyAll24Regular />}
-            label={tt("mail.action.replyAll")}
-            onClick={() => reply("replyAll")}
-          />
-          <IconButton
-            icon={<ArrowForward24Regular />}
-            label={tt("mail.action.forward")}
-            onClick={() => reply("forward")}
-          />
+          {availability.reply.visible ? (
+            <IconButton
+              icon={<ArrowReply24Regular />}
+              label={tt("mail.action.reply")}
+              onClick={() => reply("reply")}
+            />
+          ) : null}
+          {availability.replyAll.visible ? (
+            <IconButton
+              icon={<ArrowReplyAll24Regular />}
+              label={tt("mail.action.replyAll")}
+              onClick={() => reply("replyAll")}
+            />
+          ) : null}
+          {availability.forward.visible ? (
+            <IconButton
+              icon={<ArrowForward24Regular />}
+              label={tt("mail.action.forward")}
+              onClick={() => reply("forward")}
+            />
+          ) : null}
           <span className={styles.toolbarSeparator} aria-hidden="true" />
-          <IconButton
-            icon={busyAction === "archive" ? <Spinner size="tiny" /> : <Archive24Regular />}
-            label={tt("mail.action.archive")}
-            onClick={() => void archive()}
-            disabled={busyAction !== null}
-          />
+          {availability.archive.visible ? (
+            <IconButton
+              icon={busyAction === "archive" ? <Spinner size="tiny" /> : <Archive24Regular />}
+              label={tt("mail.action.archive")}
+              onClick={() => void archive()}
+              disabled={busyAction !== null}
+            />
+          ) : null}
+          {availability.restore.visible ? (
+            <IconButton
+              icon={busyAction === "restore" ? <Spinner size="tiny" /> : <MailInbox24Regular />}
+              label={tt("mail.action.moveToInbox")}
+              onClick={() => void restore()}
+              disabled={busyAction !== null}
+            />
+          ) : null}
           <IconButton
             icon={busyAction === "delete" ? <Spinner size="tiny" /> : <Delete24Regular />}
-            label={tt("mail.action.delete")}
+            label={tt(availability.delete.labelKey)}
             onClick={() => void remove()}
             disabled={busyAction !== null}
           />
-          <IconButton
-            icon={<Flag24Regular />}
-            label={summary.flagged ? tt("mail.action.unflag") : tt("mail.action.flag")}
-            selected={summary.flagged}
-            onClick={() => void toggleFlag()}
-          />
-          <MenuButton
-            label={tt("mail.action.move")}
-            icon={<ArrowMove24Regular />}
-            items={moveEntries}
-            appearance="subtle"
-            disabled={moveEntries.length === 0}
-          />
+          {availability.flag.visible ? (
+            <IconButton
+              icon={<Flag24Regular />}
+              label={tt(availability.flag.labelKey)}
+              selected={summary.flagged}
+              onClick={() => void toggleFlag()}
+            />
+          ) : null}
+          {availability.move.visible ? (
+            <MenuButton
+              label={tt("mail.action.move")}
+              icon={<ArrowMove24Regular />}
+              items={moveEntries}
+              appearance="subtle"
+              disabled={moveEntries.length === 0}
+            />
+          ) : null}
           <MenuButton
             label={tt("mail.action.more")}
             icon={<MoreHorizontal20Regular />}
@@ -1166,14 +1346,14 @@ function MessageCard({
           <span className={styles.toolbarSpacer} />
           {whiteBackgroundButton}
           {readingViewButton}
-          {summary.isDraft ? (
+          {availability.editDraft.visible ? (
             <Button
               size="small"
               appearance="subtle"
               icon={<DocumentEdit16Regular />}
               onClick={() => void compose.openDraft(summary.id)}
             >
-              {tt("mail.action.openDraft")}
+              {tt("mail.action.editDraft")}
             </Button>
           ) : null}
         </div>
