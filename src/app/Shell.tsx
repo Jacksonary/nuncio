@@ -23,8 +23,8 @@ import {
   WindowControls,
   toast,
 } from "@/components";
-import { accounts, isIpcError, sync as syncApi } from "@/ipc/api";
-import type { AppModule, SyncModule } from "@/ipc/types";
+import { accounts, calendars, contacts, isIpcError, sync as syncApi } from "@/ipc/api";
+import type { AddressBook, AppModule, Calendar, SyncModule } from "@/ipc/types";
 import { shouldShowFirstRun } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { installEventBridge } from "@/lib/eventBridge";
@@ -64,6 +64,33 @@ const moduleSyncTargets: Partial<Record<AppModule, SyncModule>> = {
  */
 export function syncTargetFor(module: AppModule): SyncModule {
   return moduleSyncTargets[module] ?? "mail";
+}
+
+/**
+ * i18n key explaining why the active module's primary "new" action cannot be
+ * used, or null when it can. Calendar events need a writable calendar and
+ * contacts need a writable address book; without one the action would open an
+ * editor that cannot save. `undefined` means the list is not cached yet, so
+ * the action stays enabled and loading it can still succeed.
+ */
+export function newActionUnavailableKey(
+  module: AppModule,
+  calendarList: ReadonlyArray<Pick<Calendar, "isReadOnly">> | undefined,
+  addressBookList: ReadonlyArray<Pick<AddressBook, "isReadOnly">> | undefined,
+): string | null {
+  if (module === "calendar") {
+    if (calendarList === undefined) return null;
+    return calendarList.some((calendar) => !calendar.isReadOnly)
+      ? null
+      : "shell.newEventUnavailable";
+  }
+  if (module === "people") {
+    if (addressBookList === undefined) return null;
+    return addressBookList.some((book) => !book.isReadOnly)
+      ? null
+      : "shell.newContactUnavailable";
+  }
+  return null;
 }
 
 /** Do not re-sync a module more than once in this window when the user flips between modules. */
@@ -115,6 +142,23 @@ export function Shell() {
     queryKey: queryKeys.accounts(),
     queryFn: accounts.list,
     staleTime: 60_000,
+  });
+
+  // The nav header's "new" action belongs to the active module, so only that
+  // module's target list needs to be known (shared cache keys with the module).
+  const calendarsQuery = useQuery({
+    queryKey: queryKeys.calendars(),
+    queryFn: calendars.list,
+    staleTime: 30_000,
+    enabled: activeModule === "calendar",
+    refetchOnWindowFocus: false,
+  });
+  const addressBooksQuery = useQuery({
+    queryKey: queryKeys.addressBooks(),
+    queryFn: contacts.addressBooks,
+    staleTime: 30_000,
+    enabled: activeModule === "people",
+    refetchOnWindowFocus: false,
   });
 
   const [online, setOnline] = useState<boolean>(() =>
@@ -223,6 +267,23 @@ export function Shell() {
   const newLabel = t(newActionLabelKeys[activeModule]);
   const syncNowLabel = t("shell.syncNow", { module: t(moduleDef.labelKey) });
   const onNew = moduleDef.onNew;
+  const newActionBlockedKey = newActionUnavailableKey(
+    activeModule,
+    calendarsQuery.data,
+    addressBooksQuery.data,
+  );
+  const newActionHint = newActionBlockedKey ? t(newActionBlockedKey) : undefined;
+  const newActionButton = (
+    <Button
+      appearance="primary"
+      icon={<Add24Regular />}
+      fullWidth
+      disabled={Boolean(newActionHint)}
+      onClick={onNew}
+    >
+      {newLabel}
+    </Button>
+  );
 
   // Core always seeds the built-in "local" account, so a fresh install still
   // returns one entry: onboarding depends on a *connected* account, not on an
@@ -262,17 +323,16 @@ export function Shell() {
                   icon={<Add24Regular />}
                   label={newLabel}
                   appearance="primary"
+                  disabled={Boolean(newActionHint)}
+                  tooltip={newActionHint}
                   onClick={onNew}
                 />
+              ) : newActionHint ? (
+                <Tooltip content={newActionHint} className={styles.railItemWrap}>
+                  {newActionButton}
+                </Tooltip>
               ) : (
-                <Button
-                  appearance="primary"
-                  icon={<Add24Regular />}
-                  fullWidth
-                  onClick={onNew}
-                >
-                  {newLabel}
-                </Button>
+                newActionButton
               )}
             </div>
           ) : null}

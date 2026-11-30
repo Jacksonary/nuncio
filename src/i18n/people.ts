@@ -67,6 +67,8 @@ export const people: {
     "people.bulk.addedToGroup": "已将 {count} 位联系人加入分组",
     "people.bulk.addFailed": "{count} 位联系人未能加入分组",
     "people.bulk.readOnlySkipped": "已跳过只读通讯录中的 {count} 位联系人",
+    "people.bulk.deleteAllReadOnly": "所选联系人均位于只读通讯录，无法删除",
+    "people.bulk.deletePartialHint": "将删除 {writable} 位联系人，跳过只读通讯录中的 {readOnly} 位",
     "people.bulk.exportSelected": "导出所选联系人",
 
     "people.detail.emptyTitle": "选择一位联系人",
@@ -100,6 +102,7 @@ export const people: {
     "people.detail.addressBook": "通讯录",
     "people.detail.readOnlyBook": "只读通讯录",
     "people.detail.readOnlyHint": "该通讯录为只读，无法修改联系人。",
+    "people.detail.addressBookUnavailable": "通讯录信息不可用，暂时无法修改联系人。",
     "people.detail.updated": "更新于 {time}",
     "people.detail.missingEmail": "该联系人没有电子邮件地址",
     "people.detail.noWritableCalendar": "没有可写入的日历",
@@ -287,6 +290,8 @@ export const people: {
     "people.bulk.addedToGroup": "Added {count} contacts to the group",
     "people.bulk.addFailed": "{count} contacts could not be added",
     "people.bulk.readOnlySkipped": "Skipped {count} contact(s) in read-only address books",
+    "people.bulk.deleteAllReadOnly": "All selected contacts are in read-only address books and cannot be deleted",
+    "people.bulk.deletePartialHint": "Delete {writable} contact(s); skip {readOnly} in read-only address books",
     "people.bulk.exportSelected": "Export selected contacts",
 
     "people.detail.emptyTitle": "Select a contact",
@@ -320,6 +325,7 @@ export const people: {
     "people.detail.addressBook": "Address book",
     "people.detail.readOnlyBook": "Read-only address book",
     "people.detail.readOnlyHint": "This address book is read-only; contacts cannot be changed.",
+    "people.detail.addressBookUnavailable": "Address book information is unavailable; changes are disabled.",
     "people.detail.updated": "Updated {time}",
     "people.detail.missingEmail": "This contact has no email address",
     "people.detail.noWritableCalendar": "No writable calendar",

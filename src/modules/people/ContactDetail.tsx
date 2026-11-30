@@ -138,9 +138,15 @@ export function ContactDetail() {
   const groupNames = groupNameFor(contact.groupIds, groups);
   const book = books.find((candidate) => candidate.id === contact.addressBookId);
   const readOnly = book?.isReadOnly === true;
-  // Until the address books have loaded the contact's book is unknown; keep
-  // modifying actions disabled rather than risk touching a read-only book.
-  const actionsLocked = book ? readOnly : booksQuery.isPending;
+  // Until the address books have loaded (or when they failed to load) the
+  // contact's book is unknown, so modifying actions stay locked rather than
+  // risk writing into a read-only book.
+  const actionsLocked = !book || readOnly;
+  const lockTooltip = readOnly
+    ? t("people.detail.readOnlyHint")
+    : actionsLocked
+      ? t("people.detail.addressBookUnavailable")
+      : undefined;
   const email = primaryEmail(contact);
 
   return (
@@ -176,7 +182,7 @@ export function ContactDetail() {
               }
               selected={contact.isFavorite}
               disabled={actionsLocked}
-              tooltip={readOnly ? t("people.detail.readOnlyHint") : undefined}
+              tooltip={lockTooltip}
               onClick={() => void setContactFavorite(contact, !contact.isFavorite)}
             />
           </div>
@@ -207,14 +213,14 @@ export function ContactDetail() {
               icon={<Edit16Regular />}
               label={t("people.detail.edit")}
               disabled={actionsLocked}
-              tooltip={readOnly ? t("people.detail.readOnlyHint") : undefined}
+              tooltip={lockTooltip}
               onClick={() => openEdit(contact.id)}
             />
             <IconButton
               icon={<Delete16Regular />}
               label={t("people.detail.delete")}
               disabled={actionsLocked}
-              tooltip={readOnly ? t("people.detail.readOnlyHint") : undefined}
+              tooltip={lockTooltip}
               onClick={() => void deleteContactWithConfirm(contact)}
             />
           </div>

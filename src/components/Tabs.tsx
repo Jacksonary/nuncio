@@ -19,6 +19,29 @@ export interface TabsProps {
   ariaLabel?: string;
 }
 
+export type TabMove = "next" | "previous" | "first" | "last";
+
+/**
+ * Target tab for a roving-focus move. When `value` is not one of the enabled
+ * tabs (it was hidden or disabled), right/down starts at the first tab and
+ * left/up starts at the last, instead of skipping a tab from the -1 index.
+ */
+export function nextTabId(
+  enabled: ReadonlyArray<Pick<TabItem, "id">>,
+  value: string,
+  move: TabMove,
+): string | null {
+  if (enabled.length === 0) return null;
+  if (move === "first") return enabled[0].id;
+  if (move === "last") return enabled[enabled.length - 1].id;
+  const index = enabled.findIndex((item) => item.id === value);
+  if (move === "next") {
+    return enabled[index < 0 ? 0 : (index + 1) % enabled.length].id;
+  }
+  return enabled[index < 0 ? enabled.length - 1 : (index - 1 + enabled.length) % enabled.length]
+    .id;
+}
+
 /** Pivot/tab strip with roving focus and arrow-key navigation. */
 export function Tabs({
   items,
@@ -39,29 +62,28 @@ export function Tabs({
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (enabled.length === 0) return;
-    const index = enabled.findIndex((item) => item.id === value);
+    const move = (tabMove: TabMove) => {
+      const target = nextTabId(enabled, value, tabMove);
+      if (target) focusTab(target);
+    };
     switch (event.key) {
       case "ArrowRight":
-      case "ArrowDown": {
+      case "ArrowDown":
         event.preventDefault();
-        const next = enabled[(Math.max(0, index) + 1) % enabled.length];
-        focusTab(next.id);
+        move("next");
         break;
-      }
       case "ArrowLeft":
-      case "ArrowUp": {
+      case "ArrowUp":
         event.preventDefault();
-        const previous = enabled[(index - 1 + enabled.length) % enabled.length];
-        focusTab(previous.id);
+        move("previous");
         break;
-      }
       case "Home":
         event.preventDefault();
-        focusTab(enabled[0].id);
+        move("first");
         break;
       case "End":
         event.preventDefault();
-        focusTab(enabled[enabled.length - 1].id);
+        move("last");
         break;
       default:
         break;

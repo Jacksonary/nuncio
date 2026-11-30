@@ -44,7 +44,10 @@ export function ListItem({
   role,
   ariaLabel,
 }: ListItemProps) {
-  const interactive = Boolean(onClick) && !disabled;
+  // A row that reacts to a double click is still an action target, so it gets
+  // the same button role and keyboard activation as a single-click row.
+  const interactive = !disabled && Boolean(onClick || onDoubleClick);
+  const activate = onClick ?? onDoubleClick;
   const endColumn = trailing || timestamp;
   return (
     <div
@@ -63,14 +66,14 @@ export function ListItem({
       aria-label={ariaLabel}
       aria-current={selected || undefined}
       aria-disabled={disabled || undefined}
-      onClick={interactive ? onClick : undefined}
-      onDoubleClick={onDoubleClick}
+      onClick={interactive && onClick ? onClick : undefined}
+      onDoubleClick={interactive && onDoubleClick ? onDoubleClick : undefined}
       onKeyDown={
-        interactive
+        interactive && activate
           ? (event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                onClick?.();
+                activate();
               }
             }
           : undefined

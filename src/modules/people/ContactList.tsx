@@ -53,6 +53,7 @@ import {
   formatSummaryName,
   isReadOnlyBook,
   partitionWritable,
+  planBulkDelete,
   type ContactListOptions,
   type PeopleRow,
 } from "./logic";
@@ -174,6 +175,23 @@ export function ContactList() {
   );
   const allVisibleSelected =
     visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  // Decide up front whether the selection can be deleted: contacts are only
+  // writable through their address book, and ids that are no longer listed
+  // cannot be resolved to a writable book.
+  const selectedPartition = useMemo(
+    () => planBulkDelete(contacts, books, selectedIds),
+    [books, contacts, selectedIds],
+  );
+  const bulkDeleteBlocked = selectedPartition.blocked;
+  const bulkDeleteHint = bulkDeleteBlocked
+    ? t("people.bulk.deleteAllReadOnly")
+    : selectedPartition.readOnly.length > 0
+      ? t("people.bulk.deletePartialHint", {
+          writable: selectedPartition.writable.length,
+          readOnly: selectedPartition.readOnly.length,
+        })
+      : t("people.bulk.delete");
 
   const selectAllVisible = useCallback(() => {
     if (visibleIds.length === 0) return;
@@ -547,11 +565,12 @@ export function ContactList() {
               size="small"
               onClick={() => void exportContactIds(selectedIds, title || "contacts")}
             />
-            <Tooltip content={t("people.bulk.delete")}>
+            <Tooltip content={bulkDeleteHint}>
               <DangerButton
                 size="small"
                 icon={<Delete16Regular />}
-                aria-label={t("people.bulk.delete")}
+                aria-label={bulkDeleteBlocked ? bulkDeleteHint : t("people.bulk.delete")}
+                disabled={bulkDeleteBlocked}
                 onClick={() => void confirmBulkDelete(selectedIds)}
               />
             </Tooltip>

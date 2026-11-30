@@ -15,6 +15,8 @@ export const shell = {
     "shell.newEvent": "新建事件",
     "shell.newContact": "新建联系人",
     "shell.newTask": "新建任务",
+    "shell.newEventUnavailable": "没有可写入的日历，无法新建事件。请先在设置中添加日历。",
+    "shell.newContactUnavailable": "没有可写入的通讯录，无法新建联系人。请先在设置中添加通讯录。",
 
     "shell.toggleRail": "折叠或展开导航",
     "shell.moduleSwitcher": "模块切换",
@@ -98,6 +100,8 @@ export const shell = {
     "shell.newEvent": "New event",
     "shell.newContact": "New contact",
     "shell.newTask": "New task",
+    "shell.newEventUnavailable": "No writable calendar, so an event cannot be created. Add a calendar in Settings first.",
+    "shell.newContactUnavailable": "No writable address book, so a contact cannot be created. Add an address book in Settings first.",
 
     "shell.toggleRail": "Collapse or expand navigation",
     "shell.moduleSwitcher": "Modules",

@@ -19,6 +19,7 @@ import {
   nameSortKey,
   parseBirthday,
   partitionWritable,
+  planBulkDelete,
   primaryField,
   safeExternalUrl,
   sectionLetter,
@@ -474,6 +475,40 @@ describe("read-only address books", () => {
     expect(partitionWritable(items, books, ["a", "gone"])).toEqual({
       writable: ["a"],
       readOnly: ["gone"],
+    });
+  });
+
+  it("blocks bulk delete when every selected contact is read-only", () => {
+    const items = [
+      { id: "a", addressBookId: "readonly" },
+      { id: "b", addressBookId: "readonly" },
+    ];
+    expect(planBulkDelete(items, books, ["a", "b"])).toEqual({
+      writable: [],
+      readOnly: ["a", "b"],
+      blocked: true,
+    });
+  });
+
+  it("allows bulk delete for a mixed selection and reports the skipped count", () => {
+    const items = [
+      { id: "a", addressBookId: "writable" },
+      { id: "b", addressBookId: "readonly" },
+      { id: "c", addressBookId: "writable" },
+    ];
+    expect(planBulkDelete(items, books, ["a", "b", "c"])).toEqual({
+      writable: ["a", "c"],
+      readOnly: ["b"],
+      blocked: false,
+    });
+  });
+
+  it("allows bulk delete when every selected contact is writable", () => {
+    const items = [{ id: "a", addressBookId: "writable" }];
+    expect(planBulkDelete(items, books, ["a"])).toEqual({
+      writable: ["a"],
+      readOnly: [],
+      blocked: false,
     });
   });
 });

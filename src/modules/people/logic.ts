@@ -777,6 +777,27 @@ export function partitionWritable<T extends { id: string; addressBookId: string 
   return { writable, readOnly };
 }
 
+export interface BulkDeletePlan {
+  writable: string[];
+  readOnly: string[];
+  /** True when nothing in the selection may be deleted. */
+  blocked: boolean;
+}
+
+/**
+ * Bulk-delete decision for a selection. Contacts in read-only books (or ids
+ * that no longer resolve to a listed contact) are skipped; when none are
+ * writable the action is blocked instead of failing after confirmation.
+ */
+export function planBulkDelete<T extends { id: string; addressBookId: string }>(
+  items: ReadonlyArray<T>,
+  books: ReadonlyArray<Pick<AddressBook, "id" | "isReadOnly">>,
+  ids: ReadonlyArray<string>,
+): BulkDeletePlan {
+  const { writable, readOnly } = partitionWritable(items, books, ids);
+  return { writable, readOnly, blocked: writable.length === 0 };
+}
+
 export function groupNameFor(
   groupIds: string[],
   groups: ReadonlyArray<{ id: string; name: string }>,
