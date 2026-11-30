@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use nuncio_core::models::{
-    new_id, Attendee, AttendeeStatus, EventInput, RecurrenceEditScope, RecurrenceFreq,
-    RecurrenceRule, ShowAs, Weekday,
+    new_id, Attendee, AttendeeStatus, Calendar, CalendarEvent, EventInput, RecurrenceEditScope,
+    RecurrenceFreq, RecurrenceRule, ShowAs, StoredEvent, Weekday,
 };
 use nuncio_core::repo;
 use nuncio_core::traits::testing::NoopMailSender;
@@ -368,6 +368,131 @@ async fn calendar_crud_is_local() {
         .await
         .expect("update");
     service.calendar_delete(&calendar.id).await.expect("delete");
+    assert!(
+        repo::calendars::get(&ctx.db.connection().expect("conn"), &calendar.id)
+            .expect("query")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn read_only_calendars_reject_event_update_and_delete() {
+    let (ctx, service) = service().await;
+    let mut input = weekly_input("Review", "2026-11-12T09:00:00Z", "2026-11-12T10:00:00Z");
+    input.recurrence = None;
+    let event = service.event_create(input.clone()).await.expect("create");
+    let writable = service
+        .calendar_create("local", "Writable", "#445566")
+        .await
+        .expect("writable calendar");
+
+    // Another window's sync marked the owning calendar read-only.
+    ctx.db
+        .write(|conn| repo::calendars::set_read_only(conn, "local-calendar", true))
+        .await
+        .expect("mark read-only");
+
+    let mut edit = input.clone();
+    edit.title = "Changed".into();
+    let error = service
+        .event_update(&event.id, edit, RecurrenceEditScope::All, None)
+        .await
+        .expect_err("update in read-only calendar must be rejected");
+    assert!(error.to_string().contains("read-only"));
+
+    // Moving to a writable calendar still writes to the read-only source.
+    let mut moved = input.clone();
+    moved.title = "Moved".into();
+    moved.calendar_id = writable.id.clone();
+    let error = service
+        .event_update(&event.id, moved, RecurrenceEditScope::All, None)
+        .await
+        .expect_err("moving out of a read-only calendar must be rejected");
+    assert!(error.to_string().contains("read-only"));
+
+    let error = service
+        .event_delete(&event.id, RecurrenceEditScope::All, None, false)
+        .await
+        .expect_err("delete in read-only calendar must be rejected");
+    assert!(error.to_string().contains("read-only"));
+
+    // Nothing was written, and writable calendars keep working.
+    let stored = service.event_get(&event.id, None).await.expect("get");
+    assert_eq!(stored.title, "Review");
+    assert_eq!(stored.calendar_id, "local-calendar");
+    let mut create = input.clone();
+    create.title = "Other".into();
+    create.calendar_id = writable.id;
+    service
+        .event_create(create)
+        .await
+        .expect("create in writable calendar");
+}
+
+/// A webcal subscription is read-only for its *events* but the calendar row
+/// itself can be renamed, recoloured and unsubscribed (deleted).
+#[tokio::test]
+async fn subscription_calendars_allow_rename_and_unsubscribe() {
+    let (ctx, service) = service().await;
+    let mut calendar = Calendar {
+        id: new_id(),
+        account_id: "local".into(),
+        name: "Feed".into(),
+        color: "#123456".into(),
+        is_read_only: true,
+        is_visible: true,
+        is_default: false,
+        subscription_url: Some("https://example.invalid/feed.ics".into()),
+    };
+    let calendar = ctx
+        .db
+        .write(move |conn| repo::calendars::insert(conn, &mut calendar))
+        .await
+        .expect("insert subscription calendar");
+
+    let renamed = service
+        .calendar_update(&calendar.id, Some("Feed 2"), Some("#654321"))
+        .await
+        .expect("rename subscription calendar");
+    assert_eq!(renamed.name, "Feed 2");
+    assert_eq!(renamed.color, "#654321");
+    assert!(renamed.is_read_only, "subscription stays read-only");
+
+    // Events in the subscription remain protected.
+    let mut input = weekly_input("Feed event", "2026-12-01T09:00:00Z", "2026-12-01T10:00:00Z");
+    input.calendar_id = calendar.id.clone();
+    input.recurrence = None;
+    let error = service
+        .event_create(input.clone())
+        .await
+        .expect_err("cannot create events in a subscription");
+    assert!(error.to_string().contains("read-only"));
+
+    let event = CalendarEvent::new(
+        new_id(),
+        calendar.id.clone(),
+        "local",
+        new_id(),
+        "Feed event",
+        "2026-12-01T09:00:00Z",
+        "2026-12-01T10:00:00Z",
+    );
+    let event_id = event.id.clone();
+    ctx.db
+        .write(move |conn| repo::events::upsert(conn, &StoredEvent::new(event)))
+        .await
+        .expect("insert subscription event");
+    let error = service
+        .event_delete(&event_id, RecurrenceEditScope::All, None, false)
+        .await
+        .expect_err("cannot delete events in a subscription");
+    assert!(error.to_string().contains("read-only"));
+
+    // Unsubscribing only removes the local calendar row.
+    service
+        .calendar_delete(&calendar.id)
+        .await
+        .expect("unsubscribe");
     assert!(
         repo::calendars::get(&ctx.db.connection().expect("conn"), &calendar.id)
             .expect("query")

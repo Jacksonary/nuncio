@@ -491,6 +491,11 @@ impl TasksService {
             .db
             .write(move |conn| {
                 let previous = task_lists::get_required(conn, &id)?;
+                // Renaming/recolouring a provider-owned read-only list would
+                // only fail at upload time; reject it before the local write.
+                if previous.is_read_only {
+                    return Err(invalid("task list is read-only"));
+                }
                 let updated = task_lists::update(conn, &id, name.as_deref(), color.as_deref())?;
                 Ok((previous, updated))
             })
@@ -537,6 +542,9 @@ impl TasksService {
             .db
             .write(move |conn| {
                 let list = task_lists::get_required(conn, &id_for_db)?;
+                if list.is_read_only {
+                    return Err(invalid("task list is read-only"));
+                }
                 let mapping = store::get_task_list_by_local(conn, &id_for_db)?;
                 let tasks = tasks_repo::query(
                     conn,
@@ -950,6 +958,11 @@ impl TasksService {
             .db
             .write(move |conn| {
                 let current = tasks_repo::get_required(conn, &id)?;
+                // Completion is task content: it is uploaded and can spawn the
+                // next occurrence, so a read-only list must reject it.
+                if task_lists::get_required(conn, &current.list_id)?.is_read_only {
+                    return Err(invalid("task list is read-only"));
+                }
                 let was_completed = current.status == TaskStatus::Completed;
                 let snapshot = snapshot_task(conn, &id)?
                     .ok_or_else(|| AppError::not_found("task not found"))?;
@@ -1038,6 +1051,9 @@ impl TasksService {
             .write(move |conn| {
                 let snapshot = snapshot_task(conn, &id)?
                     .ok_or_else(|| AppError::not_found("task not found"))?;
+                if task_lists::get_required(conn, &snapshot.task.list_id)?.is_read_only {
+                    return Err(invalid("task list is read-only"));
+                }
                 let op_id = is_provider.then(new_id);
                 let task = tasks_repo::set_importance(conn, &id, importance)?;
                 store::bump_task_content(conn, &task.id, op_id.as_deref())?;
@@ -1097,6 +1113,13 @@ impl TasksService {
                 let snapshot = snapshot_task(conn, &id)?
                     .ok_or_else(|| AppError::not_found("task not found"))?;
                 let from_list = snapshot.task.list_id.clone();
+                // A move removes the task from its source list, so a read-only
+                // source must reject it just like a read-only target. The UI
+                // hides the action, but the command must not rely on that.
+                let source = task_lists::get_required(conn, &from_list)?;
+                if source.is_read_only {
+                    return Err(invalid("source task list is read-only"));
+                }
                 let list = task_lists::get_required(conn, &target)?;
                 if list.is_read_only {
                     return Err(invalid("task list is read-only"));
@@ -1156,6 +1179,11 @@ impl TasksService {
         self.ctx
             .db
             .write(move |conn| {
+                // Reordering rewrites rows in the list (and may upload the
+                // order), so a read-only list must reject it.
+                if task_lists::get_required(conn, &list_id_for_db)?.is_read_only {
+                    return Err(invalid("task list is read-only"));
+                }
                 tasks_repo::reorder(conn, &list_id_for_db, &ids)?;
                 if orderable {
                     // The local order and its upload intent commit together;
@@ -1213,6 +1241,12 @@ impl TasksService {
                 move |conn| {
                     let snapshot = snapshot_task(conn, &id)?
                         .ok_or_else(|| AppError::not_found("task not found"))?;
+                    // Deleting is a write to the owning list; a read-only list
+                    // (provider-owned or a shared read-only list) must reject it
+                    // even when the UI never offered the action.
+                    if task_lists::get_required(conn, &snapshot.task.list_id)?.is_read_only {
+                        return Err(invalid("task list is read-only"));
+                    }
                     let has_identity = snapshot.remote_id.is_some() || snapshot.href.is_some();
                     // A save that is already on the wire can still commit a
                     // remote object (a create) or upgrade a derived identity to
@@ -4573,6 +4607,226 @@ mod tests {
             .tasklist_update("local-tasks", None, Some("#ff0000"))
             .await
             .is_ok());
+    }
+
+    /// A read-only list is provider-owned (or shared without write access).
+    /// The UI hides delete/move there, but the service must reject a direct
+    /// command without touching the row.
+    #[tokio::test]
+    async fn read_only_lists_reject_delete_and_move() {
+        let (ctx, service) = service().await;
+        let locked = service
+            .task_create("local-tasks", input("Locked"))
+            .await
+            .expect("create");
+        let writable = service
+            .tasklist_create("local", "Writable", "#123456")
+            .await
+            .expect("writable list");
+        let other = service
+            .tasklist_create("local", "Other", "#654321")
+            .await
+            .expect("other list");
+        let archive = service
+            .tasklist_create("local", "Archive", "#ABCDEF")
+            .await
+            .expect("archive list");
+        let in_writable = service
+            .task_create(&writable.id, input("Movable"))
+            .await
+            .expect("create in writable");
+        ctx.db
+            .write({
+                let archive = archive.id.clone();
+                move |conn| {
+                    conn.execute(
+                        "UPDATE task_list SET is_read_only = 1 WHERE id = ?1",
+                        rusqlite::params![archive],
+                    )?;
+                    Ok(())
+                }
+            })
+            .await
+            .expect("mark archive read-only");
+        ctx.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE task_list SET is_read_only = 1 WHERE id = 'local-tasks'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("mark local-tasks read-only");
+
+        // Deleting a task whose list is read-only fails and keeps the row.
+        let error = service
+            .task_delete(&locked.id)
+            .await
+            .expect_err("delete must be rejected");
+        assert!(error.to_string().contains("read-only"));
+        assert_eq!(
+            service
+                .task_get(&locked.id)
+                .await
+                .expect("still there")
+                .list_id,
+            "local-tasks"
+        );
+
+        // Moving out of a read-only source fails and keeps the list.
+        let error = service
+            .task_move(&locked.id, &writable.id)
+            .await
+            .expect_err("move from read-only must be rejected");
+        assert!(error.to_string().contains("read-only"));
+        assert_eq!(
+            service
+                .task_get(&locked.id)
+                .await
+                .expect("still there")
+                .list_id,
+            "local-tasks"
+        );
+
+        // Moving into a read-only target fails for a writable source.
+        let error = service
+            .task_move(&in_writable.id, &archive.id)
+            .await
+            .expect_err("move into read-only must be rejected");
+        assert!(error.to_string().contains("read-only"));
+        assert_eq!(
+            service
+                .task_get(&in_writable.id)
+                .await
+                .expect("still there")
+                .list_id,
+            writable.id
+        );
+
+        // An ordinary move between writable lists still succeeds.
+        let moved = service
+            .task_move(&in_writable.id, &other.id)
+            .await
+            .expect("writable move");
+        assert_eq!(moved.list_id, other.id);
+    }
+
+    /// Every content/metadata write on a read-only list is rejected, while
+    /// writable lists keep working.
+    #[tokio::test]
+    async fn read_only_lists_reject_content_and_metadata_writes() {
+        let (ctx, service) = service().await;
+        let task = service
+            .task_create("local-tasks", input("Locked"))
+            .await
+            .expect("create");
+        ctx.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE task_list SET is_read_only = 1 WHERE id = 'local-tasks'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("mark read-only");
+
+        let error = service
+            .task_set_completed(&task.id, true)
+            .await
+            .expect_err("completion must be rejected");
+        assert!(error.to_string().contains("read-only"));
+        let stored = service.task_get(&task.id).await.expect("get");
+        assert_eq!(stored.status, TaskStatus::NotStarted);
+        assert!(stored.completed_at.is_none());
+
+        let error = service
+            .task_set_importance(&task.id, Importance::High)
+            .await
+            .expect_err("importance must be rejected");
+        assert!(error.to_string().contains("read-only"));
+        assert_eq!(
+            service.task_get(&task.id).await.expect("get").importance,
+            Importance::Normal
+        );
+
+        let error = service
+            .task_reorder("local-tasks", vec![task.id.clone()])
+            .await
+            .expect_err("reorder must be rejected");
+        assert!(error.to_string().contains("read-only"));
+
+        let error = service
+            .tasklist_update("local-tasks", Some("Renamed"), Some("#000000"))
+            .await
+            .expect_err("list update must be rejected");
+        assert!(error.to_string().contains("read-only"));
+        let lists = service.tasklist_list().await.expect("lists");
+        let unchanged = lists
+            .iter()
+            .find(|list| list.id == "local-tasks")
+            .expect("local list");
+        assert_eq!(unchanged.name, "任务");
+        assert_eq!(unchanged.color, "#0078D4");
+
+        let error = service
+            .tasklist_delete("local-tasks")
+            .await
+            .expect_err("list delete must be rejected");
+        assert!(error.to_string().contains("read-only"));
+        assert!(service
+            .tasklist_list()
+            .await
+            .expect("lists")
+            .iter()
+            .any(|list| list.id == "local-tasks"));
+
+        // My Day is local-only (never uploaded), so it stays usable on a
+        // read-only list; this is the documented exception.
+        let my_day = service
+            .task_set_my_day(&task.id, Some("2026-11-30"))
+            .await
+            .expect("my day is local-only");
+        assert_eq!(my_day.my_day_date.as_deref(), Some("2026-11-30"));
+
+        // A writable list keeps every operation working.
+        let writable = service
+            .tasklist_create("local", "Writable", "#123456")
+            .await
+            .expect("writable list");
+        let open = service
+            .task_create(&writable.id, input("Open"))
+            .await
+            .expect("create in writable");
+        assert!(
+            service
+                .task_set_completed(&open.id, true)
+                .await
+                .expect("complete")
+                .status
+                == TaskStatus::Completed
+        );
+        assert_eq!(
+            service
+                .task_set_importance(&open.id, Importance::High)
+                .await
+                .expect("importance")
+                .importance,
+            Importance::High
+        );
+        service
+            .task_reorder(&writable.id, vec![open.id.clone()])
+            .await
+            .expect("reorder");
+        service
+            .tasklist_update(&writable.id, Some("Renamed"), Some("#654321"))
+            .await
+            .expect("update list");
+        service
+            .tasklist_delete(&writable.id)
+            .await
+            .expect("delete list");
     }
 
     #[tokio::test]

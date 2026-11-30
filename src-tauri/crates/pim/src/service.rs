@@ -2000,6 +2000,16 @@ impl PimService {
             Some(series_id) => self.load_event(series_id).await?,
             None => stored.clone(),
         };
+        // `validate_input` only checks the destination calendar. An update can
+        // also move an event out of its current (series) calendar, so the
+        // source calendar must be writable as well.
+        if self
+            .load_calendar(&master.event.calendar_id)
+            .await?
+            .is_read_only
+        {
+            return Err(invalid("calendar is read-only"));
+        }
         let scope = if master.event.recurrence.is_none()
             || (scope == RecurrenceEditScope::ThisAndFollowing
                 && instance_start.is_some_and(|value| same_instant(value, &master.event.start)))
@@ -2236,6 +2246,11 @@ impl PimService {
             None => stored.clone(),
         };
         let calendar = self.load_calendar(&master.event.calendar_id).await?;
+        // The UI disables delete on read-only calendars; keep the same rule
+        // here so a direct command cannot remove shared/subscribed events.
+        if calendar.is_read_only {
+            return Err(invalid("calendar is read-only"));
+        }
         let account = self.load_account(&calendar.account_id).await?;
         let scope = if master.event.recurrence.is_none()
             || (scope == RecurrenceEditScope::ThisAndFollowing
