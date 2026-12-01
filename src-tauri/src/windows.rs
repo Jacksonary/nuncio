@@ -191,6 +191,15 @@ fn show_main_window_locked(
     state: &AppState,
     pending_navigate: Option<NavigateTarget>,
 ) -> nuncio_core::Result<()> {
+    // Close to tray drops the app to the accessory policy (no Dock icon). A
+    // window is about to exist again, so restore the regular policy first —
+    // otherwise the window opens without a Dock icon or Cmd-Tab entry.
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Regular) {
+            warn!(%error, "cannot restore the regular activation policy");
+        }
+    }
     if let Some(target) = pending_navigate {
         *state
             .pending_navigate
@@ -335,6 +344,16 @@ pub fn destroy_main_window(app: &AppHandle) -> bool {
         return app.get_webview_window("main").is_none();
     }
     info!("main window destroy requested, app stays in the tray");
+    // macOS keeps a Dock icon for any regular app, even with no windows. Close
+    // to tray means "live in the menu bar", so drop to the accessory policy:
+    // the Dock icon and the Cmd-Tab entry disappear and the tray stays.
+    // `show_main_window_locked` switches back to regular before reopening.
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Accessory) {
+            warn!(%error, "cannot switch to the accessory activation policy");
+        }
+    }
     // `destroy()` only queues; the registration disappears when the event loop
     // gets to it. The caller is an async task, so it must not block a worker
     // waiting for that — the notification comes from `WindowEvent::Destroyed`.
@@ -758,14 +777,26 @@ pub fn handle_run_event(app: &AppHandle, event: &RunEvent) {
             let Some(state) = app.try_state::<AppState>() else {
                 return;
             };
-            // `api` is unused on macOS (see below); keep the binding used.
-            let _ = &api;
             if code.is_some() || state.is_exiting() {
                 return;
             }
             if state.settings().close_to_tray {
-                // macOS keeps the process alive when the last window closes;
-                // only the platforms whose event loop exits need a veto.
+                // Tauri requests an exit as soon as the last window is gone,
+                // on every platform — including macOS, whose window system
+                // would otherwise keep the process alive. Without the veto the
+                // close-to-tray destroy takes the tray icon down with it.
+                //
+                // macOS also routes an explicit Cmd+Q / menu Quit through this
+                // event without a code, so only veto the "no windows left"
+                // shape: a real quit request still has the main window (or is
+                // one of the `code`/`is_exiting` cases handled above).
+                #[cfg(target_os = "macos")]
+                {
+                    if app.get_webview_window("main").is_none() {
+                        info!("tray handoff: keeping the process alive after the window closed");
+                        api.prevent_exit();
+                    }
+                }
                 #[cfg(not(target_os = "macos"))]
                 api.prevent_exit();
             } else {
