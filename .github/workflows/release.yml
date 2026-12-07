@@ -14,27 +14,19 @@ on:
 permissions:
   contents: write
 
+# Avoid overlapping runs for the same tag.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            bundles: dmg,app
-          # No Intel (x86_64) macOS build: Apple Silicon is the supported Mac
-          # target. Re-add a `macos-15-intel` / `x86_64-apple-darwin` entry here
-          # if Intel support is ever needed again.
-          - platform: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: deb,appimage
-
-    runs-on: ${{ matrix.platform }}
-
+  resolve:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      stamp: ${{ steps.version.outputs.stamp }}
     steps:
       - uses: actions/checkout@v4
 
@@ -70,11 +62,76 @@ jobs:
           echo "stamp=${STAMP}" >> "${GITHUB_OUTPUT}"
           echo "Building version ${VERSION} (tag ${TAG}, stamp=${STAMP})"
 
-      - name: Stamp version into the build manifests
-        if: steps.version.outputs.stamp == 'true'
+  # Create the release once, up front. If every matrix leg created/found the
+  # release itself they would race on the GitHub API and can create duplicates.
+  create-release:
+    needs: resolve
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      # gh resolves the repository from the git remote, so this job needs a
+      # checkout even though it only talks to the API.
+      - uses: actions/checkout@v4
+
+      - name: Create draft release once
+        id: create
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          NOTES: |
+            下载对应平台的安装包即可。macOS 未公证的构建请右键打开，或执行 `xattr -cr /Applications/Nuncio.app`。
+
+            Download the installer for your platform. Unsigned macOS builds may require right-click → Open, or `xattr -cr /Applications/Nuncio.app`.
+
+            Windows 安装包需要管理员权限，会安装到 Program Files。如果之前安装过 v0.1.4 及更早版本（安装在当前用户目录），请先卸载旧版本再安装，否则会同时存在两份。
+
+            Windows: the installer needs administrator rights and installs to Program Files. If you installed v0.1.4 or earlier (per-user install), uninstall it first, or you will end up with two copies.
+        run: |
+          set -euo pipefail
+          release_id="$(gh release view "$TAG" --json databaseId -q .databaseId 2>/dev/null || true)"
+          if [ -z "$release_id" ]; then
+            # --target creates the tag for manual dispatch builds; for tag
+            # pushes the tag already exists and is reused.
+            gh release create "$TAG" \
+              --draft \
+              --target "$GITHUB_SHA" \
+              --title "Nuncio $TAG" \
+              --notes "$NOTES"
+            release_id="$(gh release view "$TAG" --json databaseId -q .databaseId)"
+          fi
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [resolve, create-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            bundles: dmg,app
+          # No Intel (x86_64) macOS build: Apple Silicon is the supported Mac
+          # target. Re-add a `macos-15-intel` / `x86_64-apple-darwin` entry here
+          # if Intel support is ever needed again.
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stamp version into the build manifests
+        if: needs.resolve.outputs.stamp == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
           echo "Setting version to: ${VERSION}"
@@ -138,6 +195,8 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      # Build legs upload only. Release creation happened above and
+      # latest.json is generated once by the publish job.
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
@@ -147,46 +206,52 @@ jobs:
           NUNCIO_MS_CLIENT_ID: ${{ secrets.NUNCIO_MS_CLIENT_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
-          tagName: ${{ steps.version.outputs.tag }}
-          releaseName: "Nuncio ${{ steps.version.outputs.tag }}"
-          releaseBody: |
-            下载对应平台的安装包即可。macOS 未公证的构建请右键打开，或执行 `xattr -cr /Applications/Nuncio.app`。
-
-            Download the installer for your platform. Unsigned macOS builds may require right-click → Open, or `xattr -cr /Applications/Nuncio.app`.
-
-            Windows 安装包需要管理员权限，会安装到 Program Files。如果之前安装过 v0.1.4 及更早版本（安装在当前用户目录），请先卸载旧版本再安装，否则会同时存在两份。
-
-            Windows: the installer needs administrator rights and installs to Program Files. If you installed v0.1.4 or earlier (per-user install), uninstall it first, or you will end up with two copies.
-          releaseDraft: false
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          includeUpdaterJson: false
+          retryAttempts: 3
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/ci.config.json
+
+  publish:
+    needs: [resolve, create-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate latest.json and publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          REPO: ${{ github.repository }}
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$SIGNING_KEY" ]; then
+            mkdir -p sigs
+            gh release download "$TAG" --pattern "*.sig" --dir sigs --clobber
+            gh release view "$TAG" --json assets -q '.assets[].name' > assets.txt
+
+            # A single writer builds the manifest from all platforms' signatures.
+            PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" python3 scripts/generate-latest-json.py
+
+            gh release upload "$TAG" latest.json --clobber
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY is not set; skipping latest.json."
+          fi
+
+          gh release edit "$TAG" --draft=false
 
   sync-to-gitee:
     name: Sync release to Gitee
-    needs: build
+    needs: [resolve, publish]
     runs-on: ubuntu-latest
     env:
       GITEE_OWNER: weiguoliu
       GITEE_REPO: nuncio
       GITHUB_DL: https://github.com/${{ github.repository }}/releases/download
+      TAG: ${{ needs.resolve.outputs.tag }}
     steps:
-      - name: Resolve tag
-        id: tag
-        shell: bash
-        env:
-          DISPATCH_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${DISPATCH_VERSION}" ]]; then
-            TAG="v${DISPATCH_VERSION#v}"
-          else
-            TAG="v$(curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${GITHUB_SHA}/package.json" | jq -r '.version')"
-          fi
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-          echo "Syncing ${TAG} to Gitee"
-
       - name: Check Gitee token
         id: token
         env:
@@ -203,22 +268,14 @@ jobs:
         if: steps.token.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p assets
-          # tauri-action finishes uploading per matrix job; retry until the release is visible.
-          for i in 1 2 3 4 5 6; do
-            if gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then break; fi
-            echo "Release ${TAG} not visible yet, retry ${i}/6"; sleep 10
-          done
           gh release download "${TAG}" --repo "${{ github.repository }}" --dir assets --clobber
           ls -lh assets/
 
       - name: Point latest.json at Gitee downloads
         if: steps.token.outputs.present == 'true'
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           if [ -f assets/latest.json ]; then
@@ -234,18 +291,17 @@ jobs:
         if: steps.token.outputs.present == 'true'
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           API="https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}"
 
-          RELEASE_ID=$(curl -s "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" | jq -r '.id // empty')
+          RELEASE_ID=$(curl -sS --fail "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" | jq -r '.id // empty')
           if [ -z "${RELEASE_ID}" ]; then
             BODY=$(jq -n --arg t "${GITEE_TOKEN}" --arg tag "${TAG}" --arg sha "${GITHUB_SHA}" \
               '{access_token: $t, tag_name: $tag, target_commitish: $sha, name: ("Nuncio " + $tag),
                 body: "下载对应平台的安装包即可。macOS 未公证的构建请执行 `xattr -cr /Applications/Nuncio.app`。\n\nWindows 安装包需要管理员权限，会安装到 Program Files。如果之前安装过 v0.1.4 及更早版本（安装在当前用户目录），请先卸载旧版本再安装，否则会同时存在两份。\n\nDownload the installer for your platform. Windows: the installer needs administrator rights and installs to Program Files. If you installed v0.1.4 or earlier (per-user install), uninstall it first, or you will end up with two copies.",
                 prerelease: false}')
-            RESPONSE=$(curl -s -X POST "${API}/releases" -H "Content-Type: application/json" -d "${BODY}")
+            RESPONSE=$(curl -sS --fail -X POST "${API}/releases" -H "Content-Type: application/json" -d "${BODY}")
             RELEASE_ID=$(echo "${RESPONSE}" | jq -r '.id // empty')
             if [ -z "${RELEASE_ID}" ]; then
               echo "::error::Failed to create Gitee release: ${RESPONSE}"
@@ -256,7 +312,7 @@ jobs:
             echo "Reusing existing Gitee release ${RELEASE_ID}"
           fi
 
-          EXISTING=$(curl -s "${API}/releases/${RELEASE_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" | jq -r '.[]?.name')
+          EXISTING=$(curl -sS --fail "${API}/releases/${RELEASE_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" | jq -r '.[]?.name')
           MAX_SIZE=$((30 * 1024 * 1024))
           FAILED=0
           for file in assets/*; do
@@ -274,8 +330,11 @@ jobs:
             if ! curl -sS --fail --retry 2 --retry-delay 5 -X POST \
                 "${API}/releases/${RELEASE_ID}/attach_files" \
                 -F "access_token=${GITEE_TOKEN}" -F "file=@${file}" >/dev/null; then
-              echo "::warning::Upload failed for ${name}"; FAILED=1
+              echo "::warning::Upload failed for ${name}"; FAILED=$((FAILED + 1))
             fi
           done
-          [ "${FAILED}" -eq 0 ] || echo "::warning::Some assets failed to upload to Gitee"
+          if [ "${FAILED}" -ne 0 ]; then
+            echo "::error::${FAILED} asset(s) failed to upload to Gitee"
+            exit 1
+          fi
           echo "Gitee sync completed: https://gitee.com/${GITEE_OWNER}/${GITEE_REPO}/releases/tag/${TAG}"

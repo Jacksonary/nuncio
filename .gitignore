@@ -10,3 +10,6 @@ src-tauri/gen/schemas/
 
 # 本地保存的 OAuth 凭据原文，不提交
 docs/clientInfo
+
+# Python
+__pycache__/
