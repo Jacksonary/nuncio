@@ -27,6 +27,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       stamp: ${{ steps.version.outputs.stamp }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
 
@@ -53,14 +54,21 @@ jobs:
             TAG="v${VERSION}"
             STAMP=false
           fi
-          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+          # X.Y.Z or X.Y.Z-alpha/beta/rc[.N]; +build metadata is rejected.
+          if [[ ! "${VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "::error::Refusing to build with non-semver version '${VERSION}'"
             exit 1
+          fi
+          if [[ "${VERSION}" == *-* ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
           fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "stamp=${STAMP}" >> "${GITHUB_OUTPUT}"
-          echo "Building version ${VERSION} (tag ${TAG}, stamp=${STAMP})"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "Building version ${VERSION} (tag ${TAG}, stamp=${STAMP}, prerelease=${PRERELEASE})"
 
   # Create the release once, up front. If every matrix leg created/found the
   # release itself they would race on the GitHub API and can create duplicates.
@@ -80,6 +88,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
           NOTES: |
             下载对应平台的安装包即可。macOS 未公证的构建请右键打开，或执行 `xattr -cr /Applications/Nuncio.app`。
 
@@ -94,11 +103,10 @@ jobs:
           if [ -z "$release_id" ]; then
             # --target creates the tag for manual dispatch builds; for tag
             # pushes the tag already exists and is reused.
-            gh release create "$TAG" \
-              --draft \
-              --target "$GITHUB_SHA" \
-              --title "Nuncio $TAG" \
-              --notes "$NOTES"
+            args=(--draft --target "$GITHUB_SHA" --latest=false \
+              --title "Nuncio $TAG" --notes "$NOTES")
+            if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+            gh release create "$TAG" "${args[@]}"
             release_id="$(gh release view "$TAG" --json databaseId -q .databaseId)"
           fi
           echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
@@ -223,6 +231,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve.outputs.tag }}
           REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
           SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
@@ -240,7 +249,11 @@ jobs:
             echo "TAURI_SIGNING_PRIVATE_KEY is not set; skipping latest.json."
           fi
 
-          gh release edit "$TAG" --draft=false
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --prerelease=false --latest
+          fi
 
   sync-to-gitee:
     name: Sync release to Gitee
@@ -251,6 +264,7 @@ jobs:
       GITEE_REPO: nuncio
       GITHUB_DL: https://github.com/${{ github.repository }}/releases/download
       TAG: ${{ needs.resolve.outputs.tag }}
+      PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
     steps:
       - name: Check Gitee token
         id: token
@@ -297,10 +311,10 @@ jobs:
 
           RELEASE_ID=$(curl -sS --fail "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" | jq -r '.id // empty')
           if [ -z "${RELEASE_ID}" ]; then
-            BODY=$(jq -n --arg t "${GITEE_TOKEN}" --arg tag "${TAG}" --arg sha "${GITHUB_SHA}" \
+            BODY=$(jq -n --arg t "${GITEE_TOKEN}" --arg tag "${TAG}" --arg sha "${GITHUB_SHA}" --arg pre "${PRERELEASE}" \
               '{access_token: $t, tag_name: $tag, target_commitish: $sha, name: ("Nuncio " + $tag),
                 body: "下载对应平台的安装包即可。macOS 未公证的构建请执行 `xattr -cr /Applications/Nuncio.app`。\n\nWindows 安装包需要管理员权限，会安装到 Program Files。如果之前安装过 v0.1.4 及更早版本（安装在当前用户目录），请先卸载旧版本再安装，否则会同时存在两份。\n\nDownload the installer for your platform. Windows: the installer needs administrator rights and installs to Program Files. If you installed v0.1.4 or earlier (per-user install), uninstall it first, or you will end up with two copies.",
-                prerelease: false}')
+                prerelease: ($pre == "true")}')
             RESPONSE=$(curl -sS --fail -X POST "${API}/releases" -H "Content-Type: application/json" -d "${BODY}")
             RELEASE_ID=$(echo "${RESPONSE}" | jq -r '.id // empty')
             if [ -z "${RELEASE_ID}" ]; then
