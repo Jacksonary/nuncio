@@ -332,6 +332,11 @@ jobs:
           for file in assets/*; do
             [ -f "${file}" ] || continue
             name=$(basename "${file}")
+            # Gitee's latest endpoint can return prereleases; never mirror the
+            # updater manifest for prerelease builds.
+            if [ "${PRERELEASE}" = "true" ] && [ "${name}" = "latest.json" ]; then
+              echo "Skip latest.json for prerelease on Gitee"; continue
+            fi
             if echo "${EXISTING}" | grep -Fxq "${name}"; then
               echo "Skip ${name}: already on Gitee"; continue
             fi
