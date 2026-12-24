@@ -218,7 +218,8 @@ POP3 accounts (download to local Inbox, optional leave-on-server).
   (NO allow-scripts, NO allow-same-origin). Link clicks are intercepted via a
   `<base target="_blank">` + popup → frontend opens with `@tauri-apps/plugin-opener`
   after showing the real URL.
-* Secrets only in `SecretStore` (keyring; AES-GCM file fallback). Never log
+* Secrets only in `SecretStore` (AES-GCM file on macOS; OS keyring with
+  AES-GCM file fallback on Windows / Linux). Never log
   passwords/tokens. Logs go to `Paths.logs` only.
 * Attachments saved on Windows get a `:Zone.Identifier` ADS (`[ZoneTransfer]\r\nZoneId=3`).
 

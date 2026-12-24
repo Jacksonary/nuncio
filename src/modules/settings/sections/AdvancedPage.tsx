@@ -73,7 +73,7 @@ export function AdvancedContent() {
       danger: true,
     });
     if (!ok) return;
-    // "" tells the backend to remove the keyring entry.
+    // "" tells the backend to remove the stored secret.
     setSaving(true);
     try {
       await updateAsync({ advanced: { googleClientSecret: "" } });

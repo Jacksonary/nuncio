@@ -68,7 +68,7 @@
     <h2>3. 数据存储与安全</h2>
     <ul>
       <li>邮件、日历、联系人、待办数据缓存在你电脑上的应用数据目录中（本地 SQLite 数据库及邮件文件）。</li>
-      <li>密码、授权码和 OAuth 令牌保存在操作系统的凭据存储中（Windows 凭据管理器、macOS 钥匙串、Linux Secret Service）；当系统凭据存储不可用时，使用加密的本地文件。</li>
+      <li>密码、授权码和 OAuth 令牌保存在本机加密存储中：Windows 与 Linux 使用系统凭据存储（Windows 凭据管理器、Linux Secret Service），macOS 使用应用数据目录内的 AES-256-GCM 加密文件；当系统凭据存储不可用时同样使用加密的本地文件。</li>
       <li>与服务商的所有连接均使用 TLS 加密。</li>
       <li>应用日志只保存在本机，不包含密码、令牌或邮件正文。</li>
     </ul>
@@ -145,7 +145,7 @@
     <h2>3. Storage and security</h2>
     <ul>
       <li>Mail, calendar, contact and task data is cached in the app's data folder on your computer (a local SQLite database and message files).</li>
-      <li>Passwords, app passwords and OAuth tokens are kept in the operating system's credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service), or in an encrypted local file when no system store is available.</li>
+      <li>Passwords, app passwords and OAuth tokens are kept in encrypted local storage: Windows and Linux use the operating system's credential store (Windows Credential Manager, Linux Secret Service), while macOS uses an AES-256-GCM encrypted file inside the app data folder; the same encrypted local file is used when the system store is unavailable.</li>
       <li>All connections to providers use TLS encryption.</li>
       <li>Application logs stay on your computer and never contain passwords, tokens or message bodies.</li>
     </ul>

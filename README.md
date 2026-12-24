@@ -137,10 +137,11 @@ mime/<account>/…     cached raw MIME
 attachments/<id>/    attachments downloaded on demand
 staging/<draft>/     staged draft attachments
 logs/                daily rolling logs, 7 files kept
+secrets/             encrypted credentials (AES-256-GCM; secrets.key + secrets.enc)
 tmp/                 temporary files
 ```
 
-Passwords and OAuth refresh tokens live in the OS keychain, falling back to an AES-256-GCM encrypted file when no keychain is available. **The database never stores plaintext credentials.**
+Passwords and OAuth refresh tokens are stored in encrypted local storage: Windows and Linux prefer the OS credential store (falling back to an encrypted file when unavailable), while macOS uses an AES-256-GCM encrypted file in the data directory. **The database never stores plaintext credentials.**
 
 ## Privacy
 

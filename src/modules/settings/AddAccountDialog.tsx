@@ -369,7 +369,7 @@ export function AddAccountDialog({ open, onClose, onCreated }: AddAccountDialogP
   /**
    * Persist the client secret typed into the missing-client panel.
    *
-   * The keyring write is deliberately deferred to the moment the user starts
+   * The secret-store write is deliberately deferred to the moment the user starts
    * the sign-in: that is the first point where the secret is actually needed,
    * and the explicit confirmation that it should be stored. Writing it from
    * the auxiliary "Save" button (or while typing) would leave a secret behind
@@ -529,7 +529,7 @@ export function AddAccountDialog({ open, onClose, onCreated }: AddAccountDialogP
   const saveClientIds = async () => {
     // The secret draft stays in memory: it is persisted only when the user
     // commits to the sign-in (see persistClientSecret), so closing the wizard
-    // here cannot leave a keyring entry behind.
+    // here cannot leave a secret-store entry behind.
     try {
       await updateAsync({
         advanced: {

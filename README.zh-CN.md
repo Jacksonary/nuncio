@@ -144,10 +144,11 @@ mime/<account>/…     缓存的 MIME 原文
 attachments/<id>/    按需下载的附件
 staging/<draft>/     草稿附件暂存
 logs/                日志（按天滚动，保留 7 个文件）
+secrets/             加密的账户凭据（AES-256-GCM；secrets.key + secrets.enc）
 tmp/                 临时文件
 ```
 
-密码与 OAuth refresh token 存在系统钥匙串；钥匙串不可用时退化为同目录下 AES-256-GCM 加密的文件。**数据库不保存明文凭据。**
+密码与 OAuth refresh token 存在本机加密存储中：Windows / Linux 优先使用系统凭据存储（不可用时退化为加密文件），macOS 使用数据目录下的 AES-256-GCM 加密文件。**数据库不保存明文凭据。**
 
 ## 隐私
 

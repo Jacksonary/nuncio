@@ -669,7 +669,7 @@ pub async fn account_delete(state: State<'_, AppState>, id: String) -> nuncio_co
     }
     state.pim.on_account_removed(&id).await;
     state.auth.on_account_removed(&id);
-    // Report rather than swallow: if the OS keychain still holds this account's
+    // Report rather than swallow: if the secret store still holds this account's
     // password or refresh token, the user was told the account is gone while the
     // credential survives. The account row is still removed (the user asked for
     // that), but the command surfaces the leftover so it can be retried.
@@ -704,7 +704,7 @@ pub async fn account_delete(state: State<'_, AppState>, id: String) -> nuncio_co
         None => Ok(()),
         Some(detail) => Err(AppError::io(format!(
             "the account was removed, but its stored credentials could not be deleted \
-             from the system keychain and may reappear: {detail}"
+             from the secret store and may reappear: {detail}"
         ))),
     }
 }

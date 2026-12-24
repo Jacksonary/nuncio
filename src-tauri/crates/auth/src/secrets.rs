@@ -1,13 +1,19 @@
-//! Secret storage: system keyring with an AES-256-GCM encrypted file fallback.
+//! Secret storage: AES-256-GCM encrypted file, with an OS keyring backend on
+//! platforms where the keyring can be used without recurring prompts.
 //!
 //! Every secret is addressed by a string key such as
 //! `account:<id>:password` or `account:<id>:refresh_token`.
 //!
-//! The primary backend is the OS keyring (macOS Keychain, Windows Credential
-//! Manager, Linux Secret Service).  When the keyring cannot be used (for
-//! example a Linux desktop without a Secret Service daemon) the store
-//! transparently falls back to an encrypted JSON file in the application data
-//! directory:
+//! [`SecretStore::new`] picks the platform default:
+//!
+//! * **macOS** always uses the encrypted JSON file in the application data
+//!   directory.  Builds are distributed unsigned, so macOS does not identify
+//!   them as the same application across launches and updates; a Keychain
+//!   item would re-prompt the user for the login password on every access.
+//! * **Windows / Linux** use the OS keyring (Windows Credential Manager,
+//!   Linux Secret Service).  When the keyring cannot be used (for example a
+//!   Linux desktop without a Secret Service daemon) the store transparently
+//!   falls back to the encrypted file.
 //!
 //! ```text
 //! <root>/secrets/secrets.key   32 random bytes (0600 on unix)
@@ -99,7 +105,7 @@ pub fn google_client_secret_key() -> &'static str {
     SETTINGS_GOOGLE_SECRET_KEY
 }
 
-/// Keyring-backed secret store with an encrypted-file fallback.
+/// Secret store backed by an encrypted file, optionally using the OS keyring.
 ///
 /// All methods take `&self` and are safe to call concurrently.  File access is
 /// serialised by an internal mutex; the keyring is thread-safe on its own.
@@ -109,8 +115,9 @@ pub struct SecretStore {
     /// `false` after the keyring reported an unrecoverable error.  Secrets then
     /// go to the encrypted file for the rest of the process lifetime.
     keyring_enabled: AtomicBool,
-    /// Whether this store was ever allowed to use the system keychain. `false`
-    /// for `file_only()`, which is how tests opt out of touching real credentials.
+    /// Whether this store was built to use the OS keyring at all. `false` for
+    /// `file_only()` (the macOS default and tests), which must never touch the
+    /// system credential store.
     ever_keyring_enabled: bool,
     file_lock: Mutex<()>,
 }
@@ -129,12 +136,22 @@ impl std::fmt::Debug for SecretStore {
 }
 
 impl SecretStore {
-    /// Store rooted under `<app data dir>/secrets`, using the default service.
+    /// Store rooted under `<app data dir>/secrets`, using the platform default
+    /// backend: the encrypted file on macOS, the OS keyring elsewhere.
     pub fn new(paths: &Paths) -> Self {
-        Self::with_dir(paths.root().join("secrets"))
+        let dir = paths.root().join("secrets");
+        #[cfg(target_os = "macos")]
+        {
+            Self::file_only(dir)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::with_dir(dir)
+        }
     }
 
-    /// Store rooted at an explicit directory, keyring first.
+    /// Store rooted at an explicit directory, keyring first (Windows/Linux
+    /// default).
     pub fn with_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             service: KEYRING_SERVICE.to_string(),
@@ -145,8 +162,7 @@ impl SecretStore {
         }
     }
 
-    /// Store that never touches the keyring.  Used by tests and by the
-    /// "portable secrets" flow where the caller wants the encrypted file only.
+    /// Store that never touches the keyring (macOS default, tests).
     pub fn file_only(dir: impl Into<PathBuf>) -> Self {
         Self {
             service: KEYRING_SERVICE.to_string(),
@@ -242,8 +258,8 @@ impl SecretStore {
         // this process: a read failure does not imply the store cannot delete,
         // and skipping it would strand the old value.
         // `file_only()` builds the store with the keyring disabled on purpose
-        // (tests, and hosts without a credential store). Attempting a keychain
-        // delete there would reach real system credentials.
+        // (the macOS default and tests). Attempting a keyring delete there would
+        // reach real system credentials.
         if !self.ever_keyring_enabled {
             self.delete_file_entry(key)?;
             return Ok(());
@@ -536,6 +552,38 @@ mod tests {
 
     fn file_store(dir: &Path) -> SecretStore {
         SecretStore::file_only(dir)
+    }
+
+    #[test]
+    fn new_uses_platform_default_backend() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SecretStore::new(&Paths::new(dir.path()));
+
+        // macOS uses the encrypted file so unsigned builds never re-prompt for
+        // Keychain access; other platforms use their OS credential store.
+        let expected = !cfg!(target_os = "macos");
+        assert_eq!(store.is_keyring_enabled(), expected);
+        assert_eq!(store.ever_keyring_enabled, expected);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_default_store_round_trips_through_the_secret_files() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        let store = SecretStore::new(&paths);
+
+        store.set("account:a:password", "hunter2").expect("set");
+        assert_eq!(
+            store.get("account:a:password").expect("get").as_deref(),
+            Some("hunter2")
+        );
+        let secrets_dir = paths.root().join("secrets");
+        assert!(secrets_dir.join(KEY_FILE).is_file());
+        assert!(secrets_dir.join(DATA_FILE).is_file());
+
+        store.delete("account:a:password").expect("delete");
+        assert_eq!(store.get("account:a:password").expect("get"), None);
     }
 
     #[test]

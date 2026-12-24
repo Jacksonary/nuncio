@@ -823,7 +823,7 @@ export interface AppSettings {
   advanced: {
     googleClientId: string | null;
     /**
-     * Write-only in practice: the backend stores it in the OS keyring, never in
+     * Write-only in practice: the backend stores it in the secret store, never in
      * the settings table. settings_get returns "********" when a secret is
      * stored (null otherwise). Sending "********" back = unchanged; "" or null = clear.
      */

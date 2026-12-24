@@ -1,7 +1,7 @@
 /**
  * Google OAuth client-secret masking semantics.
  *
- * The secret lives only in the OS keyring. `settings_get` never returns it:
+ * The secret lives only in the secret store. `settings_get` never returns it:
  * a stored secret is reported as the mask below and a missing one as `null`.
  * When writing, the mask means "unchanged", an empty string clears it and any
  * other value replaces it.

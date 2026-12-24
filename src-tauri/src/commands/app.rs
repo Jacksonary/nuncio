@@ -299,7 +299,7 @@ pub async fn app_backup_export(
     }
     let ctx = &state.ctx;
     let mut settings = ctx.settings.get().await;
-    // The OAuth client secret lives in the keyring and is never part of the
+    // The OAuth client secret lives in the secret store and is never part of the
     // settings table (nor of the exported document).
     settings.advanced.google_client_secret = None;
     let accounts = ctx.db.read(repo::accounts::list).await?;
@@ -394,8 +394,8 @@ pub async fn app_backup_import(
     let plan = RestorePlan::from_document(&document, &restored_accounts);
 
     // A backup may carry a legacy plaintext advanced Google client secret;
-    // strip it before the settings row is written and hand it to the keyring
-    // afterwards, so the settings table never stores a secret.
+    // strip it before the settings row is written and hand it to the secret
+    // store afterwards, so the settings table never stores a secret.
     let mut imported_settings = document.settings;
     let imported_secret = imported_settings.advanced.google_client_secret.take();
 
@@ -507,7 +507,7 @@ pub async fn app_backup_import(
         .await?;
 
     // The database now holds the restored configuration. From here on the work
-    // is side-effectful and idempotent (cache, keyring, engines), so a failure
+    // is side-effectful and idempotent (cache, secret store, engines), so a failure
     // is reported but no longer destroys the previous state.
     //
     // Stop the engines of the accounts that existed *before* the swap: the list
@@ -526,8 +526,8 @@ pub async fn app_backup_import(
     }
 
     ctx.settings.adopt_persisted(imported_settings).await;
-    // Same rule as the per-account secrets below: a keychain failure must not
-    // abort a restore whose database work already committed.
+    // Same rule as the per-account secrets below: a secret store failure must
+    // not abort a restore whose database work already committed.
     let advanced_secret_result = match imported_secret.as_deref().map(str::trim) {
         Some("********") | None => Ok(()),
         Some("") => state.auth.set_google_client_secret(None).await,
@@ -580,7 +580,7 @@ pub async fn app_backup_import(
     advanced_secret_result.and(secrets_result).map_err(|error| {
         AppError::io(format!(
             "the configuration was restored, but its saved credentials could not be \
-             written to the system keychain; re-authenticate the accounts affected: {error}"
+             written to the secret store; re-authenticate the accounts affected: {error}"
         ))
     })
 }

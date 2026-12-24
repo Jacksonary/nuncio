@@ -22,14 +22,14 @@ pub async fn settings_update(
     state: State<'_, AppState>,
     mut patch: SettingsPatch,
 ) -> nuncio_core::Result<AppSettings> {
-    // The advanced Google client secret lives in the keyring, never in the
+    // The advanced Google client secret lives in the secret store, never in the
     // settings table. Pull it out before the patch is merged/persisted.
     let secret = patch
         .advanced
         .as_mut()
         .and_then(|advanced| advanced.google_client_secret.take());
     // Force the settings table to hold no plaintext secret, even if an older
-    // build left one behind (the keyring is the only store).
+    // build left one behind (the secret store is the only store).
     match patch.advanced.as_mut() {
         Some(advanced) => advanced.google_client_secret = Some(None),
         None => {
@@ -42,7 +42,7 @@ pub async fn settings_update(
     SettingsService::validate(&patch)?;
     // Persist the settings first. The secret write is the side effect that
     // cannot be rolled back, so a rejected settings update must not leave a
-    // keyring entry behind for a change the UI then reports as failed.
+    // secret entry behind for a change the UI then reports as failed.
     let settings = state.ctx.settings.update(patch).await?;
     apply_side_effects(&state, &settings);
     if let Some(secret) = secret {

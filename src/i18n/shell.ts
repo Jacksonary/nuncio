@@ -37,7 +37,7 @@ export const shell = {
     "shell.firstRun.featureLocal": "数据只在本机与服务商之间流动，没有账号与遥测",
     "shell.firstRun.featureUnified": "合并收件箱、离线操作队列与本地搜索",
     "shell.firstRun.featureModules": "邮件、日历、联系人、待办共用同一套界面",
-    "shell.firstRun.privacy": "账户密码保存在系统钥匙串中，不会写入数据库或日志。",
+    "shell.firstRun.privacy": "账户密码保存在本机加密存储中，不会写入数据库或日志。",
 
     "shell.addAccountDialog.title": "添加账户",
     "shell.addAccountDialog.hint":
@@ -126,7 +126,7 @@ export const shell = {
     "shell.firstRun.featureModules":
       "Mail, calendar, contacts and to-dos share one consistent interface",
     "shell.firstRun.privacy":
-      "Passwords live in the OS keychain and are never written to the database or logs.",
+      "Passwords are stored in encrypted local storage and never written to the database or logs.",
 
     "shell.addAccountDialog.title": "Add account",
     "shell.addAccountDialog.hint":

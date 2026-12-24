@@ -141,7 +141,7 @@ AI 及一切智能功能、账户上限与内购、Wino 式云账号、自有服
 | iCal / vCard | `calcard`（Stalwart）或 `icalendar` + 自写 vCard 解析 | 待评估 |
 | 重复事件 | `rrule` + `chrono-tz` | |
 | 存储 | `rusqlite`（bundled，WAL，FTS5） | |
-| 凭据 | `keyring` | Linux 没有 Secret Service 时退回 AES-256-GCM 加密文件 |
+| 凭据 | `keyring` / AES-256-GCM 文件 | macOS 使用加密文件；Windows/Linux 使用系统凭据存储，不可用时退回加密文件 |
 | 前端 | React 18 + Vite + TypeScript | |
 | 列表 | `@tanstack/react-virtual` | |
 | 状态管理 | Zustand（UI 状态）+ TanStack Query（IPC 数据缓存） | |
@@ -163,7 +163,7 @@ AI 及一切智能功能、账户上限与内购、Wino 式云账号、自有服
                 │
 ┌───────────────┴──────────────── Rust Core ───────────────────────┐
 │ app       ：commands、窗口/托盘、通知、单实例、mailto/文件关联       │
-│ auth      ：OAuth2 PKCE 回环、token 刷新、keyring、服务器自动发现    │
+│ auth      ：OAuth2 PKCE 回环、token 刷新、SecretStore、服务器自动发现 │
 │ mail      ：每账户一个 SyncActor（IDLE + worker 两条连接）、OpQueue、 │
 │             SMTP/发件箱、MIME 解析/清洗/构建、规则引擎               │
 │ pim       ：Google / Graph / CalDAV / CardDAV 适配器（Provider trait）│
@@ -278,8 +278,8 @@ logs/                     本地滚动日志（不上传）
 
 | 类型 | 流程 |
 |---|---|
-| Google / Microsoft | OAuth2 授权码 + PKCE：用系统浏览器打开授权页，本地临时监听 `127.0.0.1:<随机端口>` 接收回调。token 存 keyring，过期前自动刷新 |
-| 密码 / 授权码 / 应用专用密码 | 存 keyring；IMAP/SMTP 用 PLAIN 或 LOGIN 认证（强制 TLS） |
+| Google / Microsoft | OAuth2 授权码 + PKCE：用系统浏览器打开授权页，本地临时监听 `127.0.0.1:<随机端口>` 接收回调。token 存本机加密存储，过期前自动刷新 |
+| 密码 / 授权码 / 应用专用密码 | 存本机加密存储；IMAP/SMTP 用 PLAIN 或 LOGIN 认证（强制 TLS） |
 | 自动发现 | 内置国内外常见服务商预设 → Thunderbird ISPDB → 域名 autoconfig → MX 推断 → 手动填写 |
 
 - **Client ID 注入**：编译时通过环境变量 `NUNCIO_GOOGLE_CLIENT_ID`、`NUNCIO_GOOGLE_CLIENT_SECRET`、`NUNCIO_MS_CLIENT_ID` 注入（Rust `option_env!`），不写进源码。本地开发放在 `.env.local`（已加入 gitignore），CI 用 GitHub Actions secrets。
@@ -294,7 +294,7 @@ logs/                     本地滚动日志（不上传）
 - **渲染隔离**：正文放进 `<iframe sandbox srcdoc>`，不给 `allow-scripts` 和 `allow-same-origin`，并加 CSP，邮件内容无法访问 Tauri IPC。链接点击由外层拦截，确认后用系统浏览器打开。
 - **Tauri capabilities**：只给主窗口最小权限，不开放文件系统和 shell 的通配权限。
 - **附件**：打开可执行类附件（exe/bat/cmd/ps1/vbs/js/msi/scr/lnk 等）前先警告。在 Windows 上保存附件时写入 Mark-of-the-Web（`Zone.Identifier`），让 SmartScreen 能正常拦截。
-- **凭据**：全部存放在系统 keyring 里，不进数据库，也不写日志。
+- **凭据**：全部存放在本机加密存储里，不进数据库，也不写日志。
 - **网络**：只连用户配置的服务商，外加可选的 ISPDB 查询（会把邮箱域名发给 Mozilla，设置里可以关掉）和自动更新检查（GitHub Releases）。
 
 ---

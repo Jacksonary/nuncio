@@ -8,7 +8,8 @@
 //! Main entry points:
 //! * [`AuthService`] — implements [`nuncio_core::traits::CredentialProvider`],
 //!   runs the interactive browser flow and caches/refreshes OAuth tokens.
-//! * [`SecretStore`] — OS keyring with an AES-256-GCM file fallback.
+//! * [`SecretStore`] — encrypted local file (macOS) or OS keyring with an
+//!   encrypted-file fallback (Windows / Linux).
 //! * [`discover`] / [`discover_dav`] — presets, ISPDB, autoconfig, MX and
 //!   well-known DAV discovery.
 //! * [`http_client`] — rustls-backed client shared by the above.
