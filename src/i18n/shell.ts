@@ -76,6 +76,13 @@ export const shell = {
     "shell.openFileFailed": "无法打开文件：{message}",
     "shell.composeFailed": "无法打开撰写窗口：{message}",
 
+    "shell.externalLink.title": "打开外部链接？",
+    "shell.externalLink.hint":
+      "邮件内容请求打开下面的链接。请确认目标地址后再继续：",
+    "shell.externalLink.open": "打开",
+    "shell.externalLink.cancel": "取消",
+    "shell.externalLink.truncated": "地址过长或包含参数，已缩短显示。",
+
     "shell.placeholderHint": "“{module}”模块正在接入，界面框架已经就绪。",
     "shell.settingsPlaceholder": "设置面板由设置模块提供。",
     "shell.accountsPlaceholder": "账户管理由设置模块提供。",
@@ -164,6 +171,13 @@ export const shell = {
 
     "shell.openFileFailed": "Could not open the file: {message}",
     "shell.composeFailed": "Could not open the compose window: {message}",
+
+    "shell.externalLink.title": "Open external link?",
+    "shell.externalLink.hint":
+      "The message wants to open the following link. Check the destination before continuing:",
+    "shell.externalLink.open": "Open",
+    "shell.externalLink.cancel": "Cancel",
+    "shell.externalLink.truncated": "The address was shortened for readability.",
 
     "shell.placeholderHint": "The “{module}” module is being connected; the shell around it is ready.",
     "shell.settingsPlaceholder": "The settings panel is provided by the settings module.",

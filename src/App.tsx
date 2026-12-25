@@ -16,7 +16,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
-import { Button, ConfirmHost, ToastProvider } from "@/components";
+import { Button, ConfirmHost, ExternalLinkHost, ToastProvider } from "@/components";
 import { ComposeWindow, MessageWindow } from "@/modules/mail/windows";
 import { useT, t as translate } from "@/lib/i18n";
 import { installSecondaryEventBridge } from "@/lib/eventBridge";
@@ -153,6 +153,7 @@ export default function App() {
       <ToastProvider>
         <RoutedView />
         <ConfirmHost />
+        <ExternalLinkHost />
       </ToastProvider>
     </ErrorBoundary>
   );

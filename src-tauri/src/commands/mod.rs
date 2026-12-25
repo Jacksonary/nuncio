@@ -36,6 +36,8 @@ macro_rules! nuncio_commands {
             $crate::commands::app::app_backup_export,
             $crate::commands::app::app_backup_import,
             $crate::commands::app::app_open_log_dir,
+            $crate::commands::app::external_link_pending,
+            $crate::commands::app::external_link_respond,
             $crate::commands::app::app_quit,
             // settings
             $crate::commands::settings::settings_get,

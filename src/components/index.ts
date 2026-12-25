@@ -55,6 +55,8 @@ export type { TooltipProps, RichTooltipProps } from "./Tooltip";
 export { Dialog, ConfirmDialog, ConfirmHost, confirm } from "./Dialog";
 export type { DialogProps, ConfirmOptions, ConfirmDialogProps } from "./Dialog";
 
+export { ExternalLinkHost } from "./ExternalLinkDialog";
+
 export { SidePanel } from "./SidePanel";
 export type { SidePanelProps } from "./SidePanel";
 

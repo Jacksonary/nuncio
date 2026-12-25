@@ -216,8 +216,13 @@ POP3 accounts (download to local Inbox, optional leave-on-server).
   and only serves attachments of messages that exist in the DB.
 * The frontend renders it with `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc=...>`
   (NO allow-scripts, NO allow-same-origin). Link clicks are intercepted via a
-  `<base target="_blank">` + popup → frontend opens with `@tauri-apps/plugin-opener`
-  after showing the real URL.
+  `<base target="_blank">` + popup and foreign top-level navigations through the
+  window handlers in `windows.rs`: the backend checks the scheme allowlist
+  (`http`/`https`/`mailto`/`webcal`/`webcals`), emits `app://external-link` to
+  the originating window, and opens only after the in-app dialog answers
+  `external_link_respond(requestId, open)` (which re-checks the allowlist).
+  Unanswered requests stay pending until the user answers or the window is
+  destroyed; they are never opened silently.
 * Secrets only in `SecretStore` (AES-GCM file on macOS; OS keyring with
   AES-GCM file fallback on Windows / Linux). Never log
   passwords/tokens. Logs go to `Paths.logs` only.

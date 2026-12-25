@@ -884,4 +884,14 @@ export interface StorageUsage {
   attachmentBytes: number;
 }
 
+/**
+ * A pending confirmation for a link that would leave the app. Sent to the
+ * originating window (`app://external-link`) and returned by
+ * `external_link_pending`; the user answers with `external_link_respond`.
+ */
+export interface ExternalLinkRequest {
+  requestId: Id;
+  url: string;
+}
+
 export type AppModule = "mail" | "calendar" | "people" | "todo";

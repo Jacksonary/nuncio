@@ -11,7 +11,7 @@
  * Do NOT add/rename commands without updating the Rust side and docs/ARCHITECTURE.md.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type Options as ListenOptions, type UnlistenFn } from "@tauri-apps/api/event";
 import type * as T from "./types";
 
 export interface IpcError {
@@ -41,6 +41,18 @@ export const app = {
   /** Reveal the log directory in the OS file manager. */
   openLogDir: () => call<void>("app_open_log_dir"),
   quit: () => call<void>("app_quit"),
+};
+
+/* ─────────────────────── External link confirmation ─────────────────────── */
+export const externalLink = {
+  /** Confirmations still pending for the calling window (mount-time catch-up). */
+  pending: () => call<T.ExternalLinkRequest[]>("external_link_pending"),
+  /**
+   * Approve or discard a pending confirmation. Resolves whether the request was
+   * still pending; the backend re-checks the scheme allowlist before opening.
+   */
+  respond: (requestId: T.Id, open: boolean) =>
+    call<boolean>("external_link_respond", { requestId, open }),
 };
 
 /* ─────────────────────────── Settings ─────────────────────────── */
@@ -319,11 +331,17 @@ export interface EventPayloads {
   "app://flush-drafts": number;
   /** The close was abandoned: unfreeze the composer, the window stays open. */
   "app://close-cancelled": Record<string, never>;
+  /**
+   * A link that would leave the app awaits confirmation in this window. Answer
+   * with `externalLink.respond(requestId, open)`.
+   */
+  "app://external-link": T.ExternalLinkRequest;
 }
 
 export function on<K extends keyof EventPayloads>(
   name: K,
   handler: (payload: EventPayloads[K]) => void,
+  options?: ListenOptions,
 ): Promise<UnlistenFn> {
-  return listen<EventPayloads[K]>(name, (e) => handler(e.payload));
+  return listen<EventPayloads[K]>(name, (e) => handler(e.payload), options);
 }

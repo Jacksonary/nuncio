@@ -3757,6 +3757,18 @@ impl NavigateTarget {
     }
 }
 
+/// A pending confirmation for a link that would leave the application.
+///
+/// Sent to the window that initiated the navigation (`app://external-link`)
+/// and returned by `external_link_pending`; the frontend answers with
+/// `external_link_respond(requestId, open)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLinkRequest {
+    pub request_id: Id,
+    pub url: String,
+}
+
 /// Opaque pagination cursor, encoded as base64url(`key` + US + `id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -4154,6 +4166,17 @@ mod tests {
         assert_eq!(value["module"], "mail");
         assert_eq!(value["messageId"], "m1");
         assert_eq!(value["eventId"], Value::Null);
+    }
+
+    #[test]
+    fn external_link_request_payload_shape() {
+        let request = ExternalLinkRequest {
+            request_id: "r1".into(),
+            url: "https://example.com/a?token=secret".into(),
+        };
+        let value: Value = serde_json::from_str(&json(&request)).expect("parse");
+        assert_eq!(value["requestId"], "r1");
+        assert_eq!(value["url"], "https://example.com/a?token=secret");
     }
 
     #[test]

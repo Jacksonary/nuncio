@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tracing::warn;
 
+pub use crate::models::ExternalLinkRequest;
 use crate::models::{Address, Draft, Id, MailScope, NavigateTarget, SyncStatus};
 use crate::traits::EventSink;
 
@@ -19,6 +20,8 @@ pub const REMINDER_DUE: &str = "reminder://due";
 pub const NAVIGATE: &str = "app://navigate";
 pub const OPEN_REQUESTED: &str = "app://open-requested";
 pub const COMPOSE: &str = "app://compose";
+/// A link that would leave the app awaits confirmation in the originating window.
+pub const EXTERNAL_LINK: &str = "app://external-link";
 /// Sent to the main window before its webview is destroyed: flush unsaved
 /// drafts, then acknowledge with `compose_flush_done`.
 ///

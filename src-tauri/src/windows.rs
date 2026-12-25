@@ -6,11 +6,10 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     Window, WindowEvent, Wry,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tracing::{debug, info, warn};
 
 use nuncio_core::events;
-use nuncio_core::models::{Draft, Language, NavigateTarget};
+use nuncio_core::models::{Draft, NavigateTarget};
 use nuncio_core::traits::Notifier;
 use nuncio_core::AppError;
 
@@ -66,26 +65,37 @@ fn is_internal_url(app: &AppHandle, url: &Url) -> bool {
 }
 
 /// Add the navigation/new-window guards shared by every application window.
+///
+/// The window label is captured so a confirmation is sent back to the window
+/// that initiated the navigation instead of every open window.
 fn attach_handlers<'a>(
     builder: WebviewWindowBuilder<'a, Wry, AppHandle<Wry>>,
     app: AppHandle,
+    label: String,
 ) -> WebviewWindowBuilder<'a, Wry, AppHandle<Wry>> {
     let nav_app = app.clone();
     let new_window_app = app.clone();
     let page_app = app;
+    let nav_label = label.clone();
+    let new_window_label = label;
     builder
         .on_navigation(move |url| {
             let internal = is_internal_url(&nav_app, url);
-            tracing::debug!(%url, internal, "navigation requested");
+            tracing::debug!(
+                scheme = url.scheme(),
+                host = url.host_str(),
+                internal,
+                "navigation requested"
+            );
             if internal {
                 true
             } else {
-                handle_external_url(&nav_app, url.clone());
+                crate::external_link::request(&nav_app, &nav_label, url.clone());
                 false
             }
         })
         .on_new_window(move |url, _features| {
-            handle_external_url(&new_window_app, url);
+            crate::external_link::request(&new_window_app, &new_window_label, url);
             tauri::webview::NewWindowResponse::Deny
         })
         .on_page_load(move |window, payload| {
@@ -121,7 +131,7 @@ pub fn create_main_window(app: &AppHandle) -> nuncio_core::Result<WebviewWindow>
     // custom bar). Windows/Linux draw the whole title bar in the frontend.
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
-    let builder = attach_handlers(builder, app.clone());
+    let builder = attach_handlers(builder, app.clone(), "main".to_string());
     let window = builder
         .build()
         .map_err(|error| AppError::internal(format!("cannot create the main window: {error}")))?;
@@ -414,7 +424,7 @@ pub fn open_route_window(app: &AppHandle, route: &str, title: &str) -> nuncio_co
     if let Some(effects) = effects {
         builder = builder.effects(effects);
     }
-    let builder = attach_handlers(builder, app.clone());
+    let builder = attach_handlers(builder, app.clone(), label.clone());
     builder
         .build()
         .map_err(|error| AppError::internal(format!("cannot open the window: {error}")))?;
@@ -434,75 +444,24 @@ pub fn open_compose_window(app: &AppHandle, draft: &Draft) -> nuncio_core::Resul
     open_route_window(app, &route, "Nuncio")
 }
 
-/// Route a URL that must not open inside the application.
-///
-/// Links inside the sandboxed reader iframe arrive here through
-/// `on_new_window` (the document uses `<base target="_blank">`), and foreign
-/// top-level navigations arrive through `on_navigation`. Neither may open
-/// silently: the user is shown the full URL and has to confirm it. Only web,
-/// mail and calendar-subscription schemes are allowed; anything else (for
-/// example `file:` or `javascript:`) is rejected and logged.
-pub fn handle_external_url(app: &AppHandle, url: Url) {
-    let scheme = url.scheme();
-    match scheme {
-        "http" | "https" | "mailto" | "webcal" | "webcals" => {}
-        "file" => {
-            debug!(%url, "ignoring a file link from message content");
-            return;
-        }
-        other => {
-            debug!(scheme = other, url = %url, "ignoring an unsupported link scheme");
-            return;
-        }
-    }
-
-    let language = app
-        .try_state::<AppState>()
-        .map(|state| crate::language::resolve(&state.settings()))
-        .unwrap_or(Language::EnUs);
-    let (title, hint, open_label, cancel_label) = if language == Language::ZhCn {
-        (
-            "打开外部链接？",
-            "邮件内容请求打开下面的链接。请确认地址后再继续：",
-            "打开",
-            "取消",
-        )
-    } else {
-        (
-            "Open external link?",
-            "The message wants to open the following link. Check the address before continuing:",
-            "Open",
-            "Cancel",
-        )
-    };
-    let message = format!("{hint}\n\n{}", url.as_str());
-    debug!(%url, "asking the user to confirm an external link");
-
-    let handle = app.clone();
-    app.dialog()
-        .message(message)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            open_label.to_string(),
-            cancel_label.to_string(),
-        ))
-        .show(move |confirmed| {
-            if confirmed {
-                open_confirmed_url(&handle, url);
-            }
-        });
-}
-
 /// Open a URL the user explicitly confirmed (`tel:` is deliberately not
 /// handled: it is not a mail/calendar/web target and would bypass the check).
-fn open_confirmed_url(app: &AppHandle, url: Url) {
+///
+/// The confirmation UI is the frontend's custom dialog: `external_link`
+/// validates the scheme, routes the request to the originating window, and
+/// calls this only after the user approves it.
+pub(crate) fn open_confirmed_url(app: &AppHandle, url: Url) {
     use tauri_plugin_opener::OpenerExt;
 
     match url.scheme() {
         "http" | "https" => {
             if let Err(error) = app.opener().open_url(url.as_str(), None::<String>) {
-                warn!(%error, url = %url, "cannot open the external URL");
+                warn!(
+                    %error,
+                    scheme = url.scheme(),
+                    host = url.host_str(),
+                    "cannot open the external URL"
+                );
             }
         }
         "mailto" => {
@@ -542,8 +501,9 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     // A destroy is what the close-to-tray task waits for; it is handled before
     // the close-request filter below because it is a different event entirely.
     if let WindowEvent::Destroyed = event {
-        if window.label() == "main" {
-            if let Some(state) = window.app_handle().try_state::<AppState>() {
+        if let Some(state) = window.app_handle().try_state::<AppState>() {
+            crate::external_link::clear_window(&state, window.label());
+            if window.label() == "main" {
                 state
                     .window_destroyed_seq
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);

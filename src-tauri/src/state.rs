@@ -12,6 +12,7 @@ use nuncio_mail::MailService;
 use nuncio_pim::PimService;
 
 use crate::bridges::AppNotifier;
+use crate::external_link::PendingExternalLinks;
 use crate::pending::{PendingOpen, PendingQueue};
 
 /// Everything a command or background task needs.
@@ -25,6 +26,8 @@ pub struct AppState {
     pub notifier: Arc<AppNotifier>,
     pub pending_open: PendingQueue,
     pub pending_navigate: Arc<Mutex<Option<NavigateTarget>>>,
+    /// External-link confirmations waiting for their originating window.
+    pub pending_external_links: Arc<PendingExternalLinks>,
     /// Set when the user explicitly quits, so `ExitRequested` may proceed.
     pub exiting: Arc<AtomicBool>,
     /// Serializes recreation of the destroyed main window.
@@ -85,6 +88,7 @@ impl AppState {
             notifier,
             pending_open: Arc::new(Mutex::new(Vec::<PendingOpen>::new())),
             pending_navigate: Arc::new(Mutex::new(None)),
+            pending_external_links: Arc::new(PendingExternalLinks::new()),
             exiting: Arc::new(AtomicBool::new(false)),
             main_window_lock: Arc::new(Mutex::new(())),
             flush_ack: Arc::new(AtomicU64::new(0)),

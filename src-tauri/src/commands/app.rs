@@ -8,8 +8,8 @@ use tracing::{debug, info, warn};
 
 use nuncio_core::events;
 use nuncio_core::models::{
-    AddressBook, AppInfo, Calendar, Contact, Folder, Platform, StorageUsage, StoredEvent, Task,
-    TaskList,
+    AddressBook, AppInfo, Calendar, Contact, ExternalLinkRequest, Folder, Platform, StorageUsage,
+    StoredEvent, Task, TaskList,
 };
 use nuncio_core::repo::pim_maps::PimMapRecord;
 use nuncio_core::{repo, AppError};
@@ -221,6 +221,35 @@ pub async fn app_open_window(
 #[tauri::command]
 pub fn app_take_pending_open(state: State<'_, AppState>) -> Vec<PendingOpen> {
     pending::take(&state.app)
+}
+
+/// External-link confirmations still waiting for the calling window. Windows
+/// call this when their frontend mounts so a request emitted before the
+/// listener existed is not lost.
+#[tauri::command]
+pub fn external_link_pending(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Vec<ExternalLinkRequest> {
+    crate::external_link::pending_requests(&state, window.label())
+}
+
+/// Apply the user's decision for a pending external link. The request id is
+/// bound to the calling window; unknown or already-answered ids return `false`
+/// without opening anything. The scheme allowlist is re-checked on this path.
+#[tauri::command]
+pub async fn external_link_respond(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    request_id: String,
+    open: bool,
+) -> nuncio_core::Result<bool> {
+    Ok(crate::external_link::respond(
+        &state,
+        window.label(),
+        &request_id,
+        open,
+    ))
 }
 
 #[tauri::command]

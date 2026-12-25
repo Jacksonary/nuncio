@@ -7,9 +7,20 @@
  * that only refreshes cached queries (see `installSecondaryEventBridge`).
  */
 import { isTauri } from "@tauri-apps/api/core";
-import type { UnlistenFn } from "@tauri-apps/api/event";
-import { app, calendars, compose, events, on, tasks, type EventPayloads } from "@/ipc/api";
+import type { Options as ListenOptions, UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  app,
+  calendars,
+  compose,
+  events,
+  externalLink,
+  on,
+  tasks,
+  type EventPayloads,
+} from "@/ipc/api";
 import type { AppSettings, Draft, SyncStatus } from "@/ipc/types";
+import { enqueueExternalLinkRequest } from "@/lib/externalLink";
 import { flushUnsavedDraft, registerComposeSave } from "@/lib/pendingWrites";
 import { toast } from "@/components/Toast";
 import { formatListDate, formatTime } from "@/lib/format";
@@ -358,8 +369,38 @@ interface EventSubscriptions {
   subscribe: <K extends keyof EventPayloads>(
     name: K,
     handler: (payload: EventPayloads[K]) => void,
+    options?: ListenOptions,
   ) => () => void;
   dispose: () => void;
+}
+
+/**
+ * The current window's label, used to bind window-targeted events. Backend
+ * `emit_to(label, …)` is only filtered by Tauri when the JS listener names the
+ * target; a default (`Any`) listener would receive every window's events.
+ */
+function currentWindowLabel(): string | null {
+  if (!isTauri()) return null;
+  try {
+    return getCurrentWindow().label;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pull external-link confirmations queued before this window's listener was
+ * ready (for example a link click during initial page load). The backend
+ * binds the request to the calling window, so each window only drains its own.
+ */
+async function drainPendingExternalLinks(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    const pending = await externalLink.pending();
+    for (const request of pending) enqueueExternalLinkRequest(request);
+  } catch (error) {
+    console.warn("[eventBridge] external_link_pending failed", error);
+  }
 }
 
 /**
@@ -374,10 +415,11 @@ function createSubscriptions(): EventSubscriptions {
   const subscribe = <K extends keyof EventPayloads>(
     name: K,
     handler: (payload: EventPayloads[K]) => void,
+    options?: ListenOptions,
   ) => {
     let unlisten: UnlistenFn | null = null;
     let cancelled = false;
-    const promise = on(name, handler)
+    const promise = on(name, handler, options)
       .then((fn) => {
         if (disposed || cancelled) {
           fn();
@@ -537,8 +579,18 @@ export function installEventBridge(): () => void {
     })();
   });
 
+  const windowLabel = currentWindowLabel();
+  subscribe(
+    "app://external-link",
+    (payload) => {
+      enqueueExternalLinkRequest(payload);
+    },
+    windowLabel ? { target: windowLabel } : undefined,
+  );
+
   // The backend may already hold a pending open from launch.
   void processPendingOpen();
+  void drainPendingExternalLinks();
 
   return () => {
     dispose();
@@ -567,6 +619,17 @@ export function installSecondaryEventBridge(): () => void {
     queryClient.setQueryData(queryKeys.settings(), settings);
   });
   subscribe("accounts://changed", invalidateAccountData);
+  // Secondary windows can host the reader too; confirmations must appear in
+  // the window that clicked the link, not only in the main shell.
+  const windowLabel = currentWindowLabel();
+  subscribe(
+    "app://external-link",
+    (payload) => {
+      enqueueExternalLinkRequest(payload);
+    },
+    windowLabel ? { target: windowLabel } : undefined,
+  );
+  void drainPendingExternalLinks();
 
   return () => {
     dispose();

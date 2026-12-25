@@ -9,6 +9,7 @@ pub mod badge;
 pub mod bridges;
 pub mod build_info;
 pub mod commands;
+pub mod external_link;
 pub mod language;
 pub mod logging;
 pub mod pending;
